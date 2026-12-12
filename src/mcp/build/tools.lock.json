@@ -1,0 +1,17 @@
+{
+  "node": "24.22.1",
+  "npm": "11.19.1",
+  "webview2": "microsoft.web.webview2.1.0.4370.26.nupkg",
+  "nsis": "nsis-3.13.zip",
+  "hashes": {
+    "microsoft.web.webview2.1.0.4370.26.nupkg": "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4",
+    "nsis-3.13.zip": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8",
+    "node.exe": "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5",
+    "LICENSE": "ed34dd8e3f0a78dbaf00d0444ce8e285b015b765379c2e17880455f70370f8e9"
+  },
+  "exe": "551f6db9003422417115d9356b84325bc4c90705ebceb2f4fa7a87c252f35632",
+  "metadata": {
+    "136": "49c31b6b",
+    "56412": "01863a7043fe28478287d4ad3c303712"
+  }
+}

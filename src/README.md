@@ -51,4 +51,13 @@ node --check src/compat/app/web/harness-window.mjs
 
 修改权限时覆盖管理员与普通成员、项目隔离、退出后的会话撤销。修改组网时覆盖已有转发规则、证书未就绪和主机离线。更新 NetworkUI 时先比较两份 server.mjs 和 index.html，再把入口移植到新版本，避免旧文件覆盖新功能。
 
-版本号以桌面交付包为准。MCP 后端 package.json 独立标为 0.1.0-alpha.1。原始 NetworkUI 前端工程和主外壳源码未随该包提供。
+版本号以桌面交付包为准。MCP 后端 package.json 独立标为 0.1.0-alpha.1。
+
+## NetworkUI 构建流程
+
+- [前端源码](mcp/app/web/src)使用 React 和 TypeScript。Vite 读取 [public](mcp/app/web/public) 资源并生成 dist。在 app/web 执行 npm ci 后可用 npm run dev 或 npm run mock:test。
+- [Program.cs](mcp/src/shell/Program.cs) 为桌面入口，MainForm.cs 管理 WebView2 窗口，BackendProcess.cs 对接本地服务。[build.py](mcp/build/build.py) 直接调用 Framework 的 csc.exe 编译，编译参数、图标、清单和引用都在脚本中指定。
+- [build.cmd](mcp/build.cmd) 从源码重建桌面程序、安装依赖并编译前端，将服务脚本和 resources 组装为便携目录。可继续通过 [NSIS 脚本](mcp/build/NeralSetup.nsi) 创建安装程序。后端目录内的旧版安装脚本不用于此流程。
+- 严格校验使用[发行文件清单](mcp/build/release.sha256.json)。后端的 Git 属性指定 demo-baseline.json 使用 LF，原发行包使用 CRLF。仅当转换后的 SHA-256 与原版一致时，构建脚本才在打包副本恢复 CRLF。源码和发行校验表保持不变。
+
+详见[构建环境及工具版本](mcp/README.md)。跨版本补丁在原版校验完成后单独安装。

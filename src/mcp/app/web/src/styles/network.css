@@ -1,0 +1,85 @@
+.net-panel .net-line, .net-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.net-panel .net-line {
+  width: 100%;
+  justify-content: space-between;
+}
+.settings-dialog .net-back { color: var(--muted); padding: 0 0 12px; }
+.net-panel .net-line, .net-panel details { border-top: 1px solid var(--line); padding: 7px 0; }
+.net-panel .net-line { font-size: 14px; }
+.net-panel .net-line span:last-child, .net-panel p:not(.err), .net-panel small, .net-panel dt { color: var(--muted); }
+.net-panel h3 { font-size: 18px; margin: 12px 0 0; }
+.net-panel button + h3 { margin-top: 16px; }
+.net-panel p { font-size: 14px; }
+.net-panel .field { margin-top: 6px; font: 13px/1.5 Consolas, monospace; overflow-wrap: anywhere; }
+.net-panel .net-bottom { margin-top: 14px; justify-content: flex-end; }
+.net-panel details { margin-top: 12px; font-size: 14px; padding-bottom: 0; }
+.net-panel summary { cursor: pointer; }
+.net-summary { padding: 16px 0 0; }
+.net-summary dl { display:grid; grid-template-columns:1fr auto; gap:8px; font-size:15px; }
+.net-summary dd { margin:0; text-align:right; }
+.net-panel time, .net-summary dd { font-variant-numeric: tabular-nums; }
+.net-summary strong { color:#38582d; font-weight:500; }
+@media(max-width:480px) { .net-actions button { flex:1 1 auto; } }
+.settings-dialog {
+  width: min(480px, calc(100vw - 28px));
+  max-height: 93svh;
+  padding: 18px clamp(16px, 4vw, 26px) 20px;
+}
+.settings-dialog .dlg-head { margin-bottom: 10px; }
+.settings-dialog .pref-list label, .settings-dialog .pref-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 45px;
+  margin: 0;
+  gap: 10px;
+  font: inherit;
+  text-align: left;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.settings-dialog .pref-link span { font: 24px/1 Georgia, serif; color: var(--muted); padding: 0 5px; }
+.settings-dialog .pref-link:hover { background: #84715a0c; }
+.pref-menu { border-block: 1px solid var(--line); margin: 10px 0 5px; padding-block: 5px; }
+.settings-dialog .pref-list select { width: auto; border: 0; background-color: transparent; padding: 4px; font-size: 15px; }
+.pref-list input[role=switch] {
+  appearance: none;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  margin: 0;
+  border: none;
+  border-radius: 16px;
+  background: #948f86;
+  cursor: pointer;
+}
+.pref-list input[role=switch]::before {
+  content: "";
+  display: block;
+  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  background: var(--paper);
+}
+.pref-list input[role=switch]:checked { background: var(--ink); }
+.pref-list input[role=switch]:checked::before { transform: translateX(16px); }
+html[data-neral-motion=full] .pref-list input[role=switch]::before { transition: transform .14s ease-out; }
+@media (forced-colors: active) { .pref-list input[role=switch] { appearance: auto; } }
+.pref-about { padding: 18px 0 26px; text-align: center; }
+.pref-about small, .pref-manage p { color: var(--muted); }
+.settings-dialog .net-panel p { margin: 4px 0 10px; line-height: 1.45; }
+.settings-dialog .net-panel textarea { min-height: 66px; height: 72px; }
+.settings-dialog .net-panel h3 { font-size: 17px; line-height: 1.35; }
+@media(max-height: 550px) {
+  .settings-dialog { padding-block: 12px; }
+  .settings-dialog .dlg-head { margin-bottom: 5px; }
+  .settings-dialog .net-back { padding-bottom: 6px; }
+  .settings-dialog .net-panel h3 { margin-top: 9px; }
+}

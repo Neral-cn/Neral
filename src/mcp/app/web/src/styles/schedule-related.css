@@ -1,0 +1,64 @@
+.wb-related-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.wb-related-toggle::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border: 1px solid var(--muted);
+  border-radius: 2px;
+}
+
+.wb-related-toggle:hover,
+.wb-related-toggle[aria-pressed="true"] {
+  background: #e9e6df;
+  color: var(--ink);
+}
+
+.wb-related-toggle[aria-pressed="true"]::before {
+  border-color: #3c3b39;
+  background: #3c3b39;
+}
+
+.wb-related-legend {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.wb-related-legend i {
+  box-shadow: inset 0 0 0 1px #0002;
+}
+
+.wb-related-empty {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 显示上下游：图例与标记行轻微进入；快速开关只清理类，不保留退场快照。 */
+.wb-calendar.wb-related-enter .wb-related-legend span { animation: relatedIn .4s cubic-bezier(.2, .8, .3, 1) backwards; }
+.wb-calendar.wb-related-enter .wb-related-legend span:nth-child(2) { animation-delay: 45ms; }
+.wb-calendar.wb-related-enter .wb-related-legend span:nth-child(3) { animation-delay: 90ms; }
+.wb-calendar.wb-related-enter .wb-related-legend span:nth-child(4) { animation-delay: 135ms; }
+.wb-calendar.wb-related-enter .wb-task-mark {
+  animation: relatedIn .4s cubic-bezier(.2, .8, .3, 1) backwards;
+  animation-delay: calc(var(--from, 0) * 320ms);
+}
+@keyframes relatedIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+html[data-neral-motion="reduce"] .wb-calendar.wb-related-enter .wb-related-legend span,
+html[data-neral-motion="reduce"] .wb-calendar.wb-related-enter .wb-task-mark { animation: none; }

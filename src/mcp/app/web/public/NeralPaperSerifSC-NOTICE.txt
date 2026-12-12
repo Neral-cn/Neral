@@ -1,0 +1,33 @@
+Neral Paper Serif SC ExtraLight
+==============================
+
+本文件（public/NeralPaperSerifSC-ExtraLight.woff2）是 Neral 网页演示使用的衍生字体。
+
+来源
+----
+Adobe Source Han Serif SC ExtraLight（public/SourceHanSerifSC-ExtraLight.otf），
+© 2017-2024 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'。
+
+授权
+----
+SIL Open Font License, Version 1.1。授权全文见 public/SourceHanSerif-LICENSE.txt，
+官方文本见 http://scripts.sil.org/OFL。原字体文件与授权文本保持原样，未作修改。
+
+修改内容
+--------
+- 按界面用字与 GB2312 全部汉字、符号做子集化，保留 kern 特性与原有 hinting；
+- 输出格式改为 WOFF2；
+- 依 OFL 对衍生字体的要求改名为 “Neral Paper Serif SC”（PostScript 名 NeralPaperSerifSC-ExtraLight），
+  不沿用保留字体名 'Source'；版权、商标与授权记录保留在字体的 name 表中。
+- 子集之外的罕见字符（例如生僻姓名、文件名）不在本字体内，由样式表里的本机中文衬线字体回退显示。
+
+复现
+----
+需要 Python 3、fonttools 与 brotli（本次生成使用 fonttools 4.69.1、brotli 1.2.1）：
+
+    python scripts/build-font.py
+
+脚本会重新读取 public/SourceHanSerifSC-ExtraLight.otf，覆盖 public/NeralPaperSerifSC-ExtraLight.woff2，
+并打印字符集大小、字形数、输出字节与是否丢失原字体可覆盖的字符。
+界面文案或演示数据新增汉字后，重新运行即可重新覆盖。
+脚本不改写 head.modified，同样的输入重复运行得到字节完全相同的输出。

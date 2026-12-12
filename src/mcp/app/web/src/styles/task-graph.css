@@ -1,0 +1,293 @@
+.task-graph {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.task-graph-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px 0;
+}
+.task-graph-head h2 { margin: 0; font-size: 16px; }
+.task-graph-head span, .task-graph-note { color: var(--muted); font-size: 12px; }
+.task-graph-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; }
+.task-graph-actions button { flex: none; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.task-graph-actions .task-graph-expand { padding-inline: 7px; }
+.task-graph-expand span { color: var(--ink); font: 16px/1 system-ui, sans-serif; }
+.task-graph-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 20px 2px;
+}
+.task-graph-views { display: flex; align-items: center; gap: 4px; }
+.task-graph-views button, .task-graph-filters select { padding: 4px 8px; font-size: 12px; }
+.task-graph-views button[aria-pressed="true"] { background: #3d3932; border-color: #3d3932; color: #fbf8f1; }
+.task-graph-filters select { width: min(250px, 100%); }
+.task-graph-note { margin: 8px 20px 0; }
+.task-graph-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  min-height: 0;
+  min-width: 0;
+  /* 触屏保留原生双指平移/滚动；画布内的缩放只由滚轮与缩放按钮驱动，避免浏览器把页面一起放大。 */
+  touch-action: pan-x pan-y;
+  overscroll-behavior: contain;
+  cursor: grab;
+  background-image: radial-gradient(circle, #756b5524 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.task-graph-scroll[data-dragging] { cursor: grabbing; user-select: none; }
+.task-graph-scroll:focus-visible { outline-offset: -3px; }
+.task-graph-frame { position: relative; overflow: clip; margin: 18px auto; }
+.task-graph-canvas { position: absolute; top: 0; left: 0; transform-origin: top left; }
+.task-graph-wires { position: absolute; inset: 0; pointer-events: none; overflow: visible; shape-rendering: geometricPrecision; }
+.task-graph-wires > path { fill: none; stroke: #746d60; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.task-graph-wires marker path { fill: none; stroke: #746d60; stroke-linecap: round; stroke-linejoin: round; }
+.task-graph-wires circle { fill: #f8f4ec; stroke: #746d60; stroke-width: 1.2; }
+
+/* 任务卡：整卡是打开任务详情的链接，右上角另留一个只做聚焦的小按钮。 */
+.task-graph-card {
+  --task-tone: #756d5e;
+  --task-surface: #f8f4ec;
+  position: absolute;
+  border: 1px solid #817a6c;
+  border-radius: 7px;
+  background: var(--task-surface);
+  color: var(--ink);
+  transition: opacity .18s ease;
+}
+.task-graph-card-link {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  padding: 6px 32px 6px 12px;
+  border-radius: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+.task-graph-card strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 15px; line-height: 1.25; }
+.task-graph-card span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.task-graph-card .task-graph-card-state { color: var(--task-tone); }
+.task-graph-card-state::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1px;
+}
+.task-graph-card[data-state="accepted"] { --task-tone: #46634e; --task-surface: #ebeee3; }
+.task-graph-card[data-state="in_review"] { --task-tone: #785423; --task-surface: #f5edda; }
+.task-graph-card[data-state="running"] { --task-tone: #394f63; --task-surface: #e9edf0; border-color: #526478; }
+.task-graph-card[data-state="blocked"] { --task-tone: #875344; border-style: dashed; }
+.task-graph-card:hover { border-color: var(--ink); }
+a.task-graph-card-link:hover strong { text-decoration: underline; }
+.task-graph-card-link:not(a) { cursor: default; }
+.task-graph-focus {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font: 14px/24px system-ui, sans-serif;
+  cursor: pointer;
+}
+.task-graph-focus:hover { color: var(--ink); background: #ece5d6; }
+.task-graph-focus[aria-pressed="true"] { color: #f8f4ec; background: var(--ink); }
+.task-graph-card.is-focus { border-color: var(--ink); box-shadow: 0 0 0 2px #817a6c; }
+
+/* 分层总览：一列一张可折叠的层卡，行内保留真实任务链接。 */
+.task-graph-group {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #817a6c;
+  border-radius: 7px;
+  background: #f8f4ec;
+}
+.task-graph-group-head {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  background: #efe9dc;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.task-graph-group-head strong { font-size: 13px; }
+.task-graph-group-head small { margin-left: auto; color: var(--muted); font-size: 11px; }
+.task-graph-group-head { align-items: center; }
+.task-graph-group-head:focus-visible { outline-offset: -3px; }
+.task-graph-group-preview {
+  padding: 5px 9px 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.task-graph-group.is-related { border-color: #51493c; }
+.task-graph-group-rows { flex: 1 1 auto; overflow: auto; }
+.task-graph-group-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 29px 0 8px;
+  border-top: 1px solid #e4dece;
+  font-size: 12px;
+  transition: opacity .18s ease;
+}
+.task-graph-group-row > a, .task-graph-group-row > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-graph-group-row small { flex: none; max-width: 40%; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.task-graph-group-row[data-state="accepted"] { background: #eceadf; }
+.task-graph-group-row[data-state="running"] { box-shadow: inset 3px 0 #726653; }
+.task-graph-group-row.is-focus { background: #efe9dc; }
+.task-graph-count {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 0 6px;
+  border: 1px solid #817a6c;
+  border-radius: 9px;
+  background: #f8f4ec;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+}
+
+/* 单项聚焦：只留上下游，其余退后。 */
+.task-graph[data-focus] .task-graph-card,
+.task-graph[data-focus] .task-graph-group-row { opacity: .36; }
+.task-graph[data-focus] .task-graph-card.is-focus,
+.task-graph[data-focus] .task-graph-card.is-related,
+.task-graph[data-focus] .task-graph-card:focus-within,
+.task-graph[data-focus] .task-graph-group-row.is-focus,
+.task-graph[data-focus] .task-graph-group-row.is-related,
+.task-graph[data-focus] .task-graph-group-row:focus-within { opacity: 1; }
+.task-graph[data-focus] .task-graph-wires > path { opacity: .16; }
+.task-graph[data-focus] .task-graph-wires > path.is-related { opacity: 1; stroke-width: 1.6; }
+
+.task-graph-empty { margin: auto; padding: 22px; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* 画布与上下游面板：内联和弹窗共用同一套纵向伸缩，弹窗里才会出现真正的滚动视口。 */
+.task-graph-body { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.task-graph-view { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.task-graph-inspector {
+  flex: 0 0 236px;
+  min-width: 0;
+  overflow: auto;
+  padding: 8px 14px 14px;
+  border-left: 1px solid #ded7c8;
+  background: #f3eee2;
+  font-size: 12px;
+}
+.task-graph-inspector-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.task-graph-inspector-head h3 { margin: 0; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.task-graph-inspector-close {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 16px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.task-graph-inspector-close:hover { color: var(--ink); }
+.task-graph-inspector > p { margin: 4px 0 8px; color: var(--muted); }
+.task-graph-inspector-relations { display: grid; gap: 10px; margin-top: 10px; }
+.task-graph-inspector-relations h4 { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: 12px; }
+.task-graph-inspector-relations h4 small { color: var(--muted); font-weight: 400; }
+.task-graph-inspector-relations ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.task-graph-inspector-relations button {
+  max-width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.task-graph-inspector-relations button:hover { background: #e8e1d2; }
+
+dialog.task-graph-dialog { width: min(94vw, 1440px); height: min(88svh, 880px); max-height: 88svh; }
+dialog.task-graph-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.task-graph-dialog .dlg-head, .task-graph-zoom, .task-graph-dialog-tools { flex: none; }
+.task-graph-dialog-tools { display: flex; justify-content: flex-end; gap: 6px; }
+.task-graph-zoom { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 20px 0; }
+.task-graph-dialog .task-graph-zoom { padding-inline: 0; }
+.task-graph-zoom button { min-width: 34px; padding: 4px 8px; }
+@media (max-width: 680px) {
+  .task-graph { min-height: 280px; }
+  .task-graph-head, .task-graph-filters { padding-inline: 12px; }
+  .task-graph-frame { margin-block: 8px; }
+  .task-graph-body[data-inspector] { flex-direction: column; }
+  .task-graph-inspector { flex: 0 1 auto; max-height: min(190px, 35svh); border-top: 1px solid #ded7c8; border-left: 0; }
+  .task-graph-body[data-inspector] .task-graph-view { min-height: 150px; }
+}
+
+/* 首载任务图：只有小图逐节点聚拢、连线按归一化 pathLength 绘制；更大的图仅保留面板级合成入场。
+   标记来自项目外壳的 data-workbench-enter，只在本次进入项目后工作台首次可见时存在；切标签/缩放/弹窗不重播。 */
+.wb-workbench[data-workbench-enter] .task-graph-canvas:not(.task-graph-canvas--static) .task-graph-card {
+  animation: graphNode .45s cubic-bezier(.22, 1.1, .36, 1) backwards;
+  animation-delay: var(--enter-delay, 0ms);
+}
+.wb-workbench[data-workbench-enter] .task-graph-canvas:not(.task-graph-canvas--static) .task-graph-wires > path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: graphWire .5s ease forwards .22s;
+}
+@keyframes graphNode {
+  from { opacity: 0; transform: translateY(4px) scale(.9); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes graphWire {
+  from { stroke-dashoffset: 1; opacity: 0; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+html[data-neral-motion="reduce"] .wb-workbench[data-workbench-enter] .task-graph-canvas:not(.task-graph-canvas--static) .task-graph-card,
+html[data-neral-motion="reduce"] .wb-workbench[data-workbench-enter] .task-graph-canvas:not(.task-graph-canvas--static) .task-graph-wires > path {
+  animation: none;
+  stroke-dasharray: none;
+  stroke-dashoffset: 0;
+}
+html[data-neral-motion="reduce"] .task-graph-card,
+html[data-neral-motion="reduce"] .task-graph-group-row { transition: none; }

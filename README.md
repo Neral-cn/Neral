@@ -40,18 +40,19 @@ node desktop-collab/build-collab.mjs --workspace-release
 3. 让成员加入同一团队网络并允许访问主机 HTTPS。先验证成员能打开主机首页，再为目标项目生成邀请。入网和加入项目需要分别完成。
 4. 私下发送邀请。默认成员邀请可用一次、有效期 24 小时。请勿将邀请、密码或 API 密钥贴到公开 Issue。
 
-## 2. 运行 MCP 桌面版
+## 2. 从源码构建 MCP 桌面版
 
-已有完整便携包可直接运行 `Neral.exe`。仓库版需要 Windows 10/11 x64、[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 和上述 Node 环境。以下命令在仓库外新建运行副本，补齐 Node 运行时和依赖。
+已有原版便携包可直接运行 `Neral.exe`，安装兼容包请跳到第 3 节。准备 Windows 10/11 x64、.NET Framework 4.8、Python 3.11+、官方 Node.js 24.22.1 x64 和 npm 11.19.1。保留 node.exe 同目录的 LICENSE。运行桌面程序还需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。首次构建需要下载依赖和 WebView2 SDK。
 
 ~~~powershell
-$dest = Join-Path $HOME ("Neral-NetworkUI-" + (Get-Date -Format yyyyMMdd-HHmmss))
-Copy-Item src/mcp $dest -Recurse
-Copy-Item (Get-Command node.exe).Source "$dest/app/runtime/node.exe"
-npm.cmd ci --prefix "$dest/app/backend"
-npm.cmd run test:m00 --prefix "$dest/app/backend"
+Push-Location src/mcp
+.\build.cmd --verify --no-installer
+Pop-Location
+$dest = (Resolve-Path 'src/mcp/dist/NetworkUI/Neral v0.1.2 Desktop').Path
 Start-Process "$dest/Neral.exe"
 ~~~
+
+确认构建成功后再启动。请保留整个 Desktop 目录。要同时制作 NSIS 安装程序，在 `src/mcp` 运行 `.\build.cmd --verify --out installer`。每次构建使用新的输出目录名。修改源码开发时去掉 `--verify`，否则与发行版不同的文件会导致校验失败。详见[完整构建指南](src/mcp/README.md)。
 
 在项目列表选择本机创建项目，或用原生邀请加入。数据默认位于 `%LOCALAPPDATA%\Neral\host-data`。关闭本机主机后，依赖该主机的成员暂时离线。详见[桌面使用说明](src/mcp/使用说明.txt)。
 
@@ -81,8 +82,8 @@ Start-Process "$dest/Neral.exe"
 - **验收**　成员领取任务并上传测试文件，管理员核对项目 ID、成员、任务状态，下载比对文件后验收。再让成员换用手机热点重复一次，验证异网访问。
 - **连接失败**　先从成员浏览器打开主机 HTTPS 首页。打不开时检查主机在线状态、私网访问策略、证书与 443 转发。能打开却看不到项目时检查账号、目标项目和邀请有效期。MCP 网络自检只覆盖原生中继。
 - **备份**　停服后备份 Harness 整个数据目录。使用自定义 `NERAL_DATA_DIR` 时记录实际路径。保管好 `ai-secret.key` 或单独配置的 `NERAL_AI_SECRET`，丢失后无法解密已有模型密钥。MCP 数据单独备份。
-- **验证范围**　本次通过 Harness 前端构建、34 项自托管与组网测试、11 项 MCP M00 测试。未重新打包 Electron、实测从源码副本启动桌面外壳或完成双机异网验收。原协作说明中的“本机已安装”和测试记录描述的是交付时环境。
+- **验证范围**　本次通过 Harness 前端构建、34 项自托管与组网测试、11 项 MCP M00 测试。MCP 前端回归测试通过，已从源码构建 Windows x64 便携版和 NSIS 安装程序。解压后 1,042 个文件的路径和 SHA-256 与原版逐一匹配。未实际安装、启动新构建的桌面程序，未重新打包 Harness Electron 或完成双机异网验收。原协作说明中的“本机已安装”和测试记录描述的是交付时环境。
 
 ## 源码范围
 
-Harness 来自 2026-12-12 含源码交付包。MCP 来自 v0.1.2 Motion NetworkUI 桌面包，包含后端源码、网页服务脚本、已构建前端及 Windows 外壳。该包未附 NetworkUI 原始前端工程和 `Neral.exe` 外壳源码，无法仅凭此仓库重编这两项。兼容包另附独立窗口源码。第三方许可随各模块保留。
+Harness 来自 2026-12-12 含源码交付包。MCP 已合入 v0.1.2 Motion NetworkUI 完整源码包，包括 [React 前端](src/mcp/app/web/src)、[Node.js 后端](src/mcp/app/backend)、[C# 桌面外壳](src/mcp/src/shell)和[打包脚本](src/mcp/build)。兼容包另附[独立窗口源码](src/compat/HarnessWindow.cs)。第三方许可随各模块保留。

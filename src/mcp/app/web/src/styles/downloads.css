@@ -1,0 +1,168 @@
+.pane-tools { display: flex; align-items: center; gap: 10px; }
+
+.dl-trigger {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #ffffff4f;
+  color: var(--ink);
+}
+.dl-trigger:hover { background: #fff6; }
+.dl-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 11px/18px var(--sans);
+  text-align: center;
+}
+
+/* 下载面板使用 Neral 的纸色、墨色、细线和正文字体，不复制浏览器下载器外观。 */
+.dl-panel {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: min(376px, calc(100% - 24px));
+  max-height: min(72svh, 580px);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper) url("/paper.png") repeat;
+  background-size: 500px 500px;
+  color: var(--ink);
+  box-shadow: 0 18px 44px #23221f26;
+  font-family: var(--serif);
+  text-align: left;
+}
+.dl-panel * { color: inherit; }
+.dl-panel:focus-visible { outline: 2px solid #776547; outline-offset: 2px; }
+
+.dl-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 8px 9px 14px;
+  border-bottom: 1px solid var(--faint);
+}
+.dl-head h2 { margin: 0; font: 600 15px/1.4 var(--serif); letter-spacing: 0.02em; }
+.dl-head-tools { position: relative; display: flex; flex: none; align-items: center; gap: 2px; }
+.dl-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.dl-icon:hover, .dl-icon[aria-pressed="true"], .dl-icon[aria-expanded="true"] { background: var(--faint); color: var(--ink); }
+
+.dl-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 1;
+  display: grid;
+  min-width: 190px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  box-shadow: 0 10px 28px #23221f26;
+}
+.dl-menu button { padding: 8px 10px; border-radius: 5px; font-size: 13px; text-align: left; }
+.dl-menu button:hover { background: var(--faint); color: var(--ink); }
+
+.dl-search {
+  flex: none;
+  margin: 8px 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #ffffff80;
+  font-size: 13px;
+}
+.dl-search::placeholder { color: var(--muted); }
+
+.dl-list { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; overflow-y: auto; overscroll-behavior: contain; }
+.dl-item { display: flex; gap: 11px; padding: 10px 14px 11px; }
+.dl-item:hover { background: #ffffff66; }
+.dl-item + .dl-item { border-top: 1px solid var(--faint); }
+.dl-file { flex: none; margin-top: 1px; }
+.dl-body { min-width: 0; flex: 1; }
+.dl-name {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.dl-status { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.dl-item.failed .dl-status { color: #8a3b32; }
+
+.dl-bar { height: 2px; margin-top: 7px; border-radius: 1px; background: var(--faint); overflow: hidden; }
+.dl-bar i { display: block; height: 100%; background: var(--ink); transition: width 0.2s linear; }
+.dl-bar:not([aria-valuenow]) i { animation: download-indeterminate 1.2s ease-in-out infinite alternate; }
+
+@keyframes download-indeterminate {
+  from { transform: translateX(0); }
+  to { transform: translateX(233%); }
+}
+
+.dl-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.dl-actions button {
+  padding: 4px 13px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.dl-actions button:hover { background: var(--faint); border-color: var(--muted); color: var(--ink); }
+
+.dl-empty { margin: 0; padding: 22px 16px 26px; color: var(--muted); font-size: 13px; line-height: 1.7; text-align: center; }
+.dl-note {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px 10px;
+  border-top: 1px solid var(--faint);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.dl-foot { flex: none; display: flex; gap: 10px; padding: 8px 12px 10px; border-top: 1px solid var(--faint); }
+.dl-more {
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.dl-more:hover { background: var(--faint); color: var(--ink); }
+
+html[data-neral-motion="reduce"] .dl-bar i { transition: none; }
+html[data-neral-motion="reduce"] .dl-bar:not([aria-valuenow]) i { animation: none; }
+
+/* ---------- 设置对话框 ---------- */
+.settings-dialog .settings-choices { display: flex; gap: 8px; }
+.project-delete-button { color: #793b31; border-color: #9c5d51; }
+.delete-project-flow h3 { margin: 0 0 12px; }
+.delete-project-flow label { display: grid; gap: 8px; }
+.delete-project-flow select, .delete-project-flow input:not([type='checkbox']) { width: 100%; }
+.delete-project-flow .delete-project-check { display: flex; align-items: center; }
+.delete-project-check input { flex: none; width: auto; }
+.delete-project-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 18px; }
+.mast-tools { display: flex; align-items: center; gap: 10px; }

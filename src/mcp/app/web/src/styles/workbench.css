@@ -1,0 +1,601 @@
+/* 纸面衬线字体：Adobe Source Han Serif SC ExtraLight 的 OFL 衍生子集（scripts/build-font.py，
+   覆盖界面用字与 GB2312）。子集外的罕见姓名、文件名等由本机中文衬线字体回退。
+   原字体与授权文本保留在 public/SourceHanSerifSC-ExtraLight.otf 与 public/SourceHanSerif-LICENSE.txt。 */
+@font-face {
+  font-family: "Neral Paper Serif SC";
+  src: url("/NeralPaperSerifSC-ExtraLight.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 250;
+  font-display: swap;
+}
+.project-page {
+  --project-font: "Neral Paper Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", "SimSun", "NSimSun", serif;
+  --serif: var(--project-font);
+  --sans: var(--project-font);
+  font-family: var(--project-font);
+  font-weight: 250;
+  font-synthesis: none;
+}
+.project-page .mast { display: none; }
+.project-page :is(h1, h2, h3, h4, strong, b, th, .tag, .sectiontop .subhead) { font-weight: 250; }
+.project-page .tag { font-family: var(--project-font); }
+
+.work.wb {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.wb-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px 0;
+}
+.wb-tools img { display: block; width: 74px; height: auto; }
+.wb-back {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 31px;
+  padding: 0;
+  border-radius: 3px;
+}
+.wb-back::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 0 0 1px 1px;
+  transform: translateX(2px) rotate(45deg);
+}
+.wb-back:hover { background: #2927200b; }
+.project-page .trail .wb-tools { padding: 0; }
+.project-page .trail .wb-back { padding: 0; }
+
+.wb-board {
+  --wb-dark: #3c3b39;
+  --wb-light: #dfddda;
+  --wb-border: #d4d0c9;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(220px, 20%) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "rail main";
+  height: 100svh;
+  min-height: 585px;
+  border: 1px solid var(--wb-border);
+  border-radius: 5px;
+}
+.wb-board [hidden] { display: none; }
+/* 全览弹窗退后层：只有一张整层合成，替代给四个大区域同时降透明度造成的大面积合成/重绘。 */
+.wb-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border-radius: inherit;
+  background: var(--paper);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .28s ease;
+}
+.wb-board:has(dialog.wb-overview[open]) .wb-dim { opacity: .4; }
+.wb-board h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+  letter-spacing: .035em;
+}
+
+/* 左侧：圆环 + 总进度条 + 项目名 + 项目目录 + 项目列表 */
+.wb-rail {
+  grid-area: rail;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--wb-border);
+}
+.wb-progress { flex: none; padding: 0 14px 18px; }
+.wb-gauge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10px;
+  align-items: center;
+  gap: 16px;
+  max-width: 240px;
+  margin: 10px auto 0;
+}
+.wb-ring {
+  position: relative;
+  width: 100%;
+  max-width: 196px;
+  aspect-ratio: 1;
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+}
+.wb-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.wb-ring-track,
+.wb-ring-value {
+  fill: none;
+  stroke-width: 17;
+  stroke-linecap: round;
+}
+.wb-ring-track { stroke: #e5e3e0; }
+/* 矢量环启用几何精度，避免非整数缩放时边缘发灰。 */
+.wb-ring-value { shape-rendering: geometricPrecision; }
+.wb-ring > div { position: relative; }
+.wb-ring strong {
+  font-size: clamp(34px, 4.2vw, 54px);
+  line-height: 1;
+  color: var(--wb-dark);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.wb-ring strong[data-empty] small { display: none; }
+.wb-ring small { margin-left: 2px; font-size: .5em; }
+.wb-meter { position: relative; align-self: stretch; margin: 9px 0; }
+.wb-meter::before {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  border-radius: 3px;
+  background: var(--wb-light);
+}
+.wb-meter > i {
+  position: absolute;
+  top: 0;
+  left: 3px;
+  right: 3px;
+  border-radius: 3px;
+  background: var(--wb-dark);
+}
+.wb-meter b {
+  position: absolute;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  border: 1px solid #a3a19d;
+  background: #fff;
+}
+.wb-meter b.reached { border-color: var(--wb-dark); background: var(--wb-dark); }
+.wb-meter[data-dense] b { width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; }
+.wb-project-heading { flex: none; border-block: 1px solid var(--wb-border); padding: 9px 14px; }
+.wb-project-title { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.wb-project-identity { margin: 3px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.wb-projects { flex: none; min-width: 0; border-top: 1px solid var(--wb-border); }
+.wb-projects > span, .wb-project-link {
+  display: block;
+  padding: 10px 14px;
+  width: 100%;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wb-projects [aria-current] { background: #e9e6df; box-shadow: inset 2px 0 var(--wb-dark); }
+
+/* 左栏：项目目录（资源管理器形式）与文件筛选 */
+.wb-dir { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 12px 10px 6px 14px; }
+.wb-dir-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.wb-dir-head h2 { font-size: 14px; }
+.wb-filters { flex: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.wb-filter { position: relative; min-width: 0; }
+.wb-filter summary { list-style: none; cursor: pointer; display: grid; gap: 2px; }
+.wb-filter summary::-webkit-details-marker { display: none; }
+.wb-filter summary span { font-size: 10px; line-height: 12px; color: var(--muted); }
+.wb-filter summary b {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.wb-filter summary b i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-filter summary b::after {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.wb-filter[open] summary b, .wb-filter summary:hover b { background: #2927200b; }
+.wb-filter nav {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 3px);
+  right: 0;
+  display: grid;
+  width: max-content;
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  background: var(--paper) url("/paper.png") repeat;
+  background-size: 500px;
+}
+.wb-filter[data-wb-filter="by"] nav, .wb-filter[data-wb-filter="category"] nav { right: auto; left: 0; }
+.wb-filter nav button { padding: 5px 8px; text-align: left; font-size: 13px; border-radius: 3px; }
+.wb-filter nav button:hover { background: #2927200b; }
+.wb-filter nav button[aria-pressed="true"] { background: #e9e6df; }
+.wb-filter-list { display: grid; max-height: 196px; overflow-y: auto; }
+.wb-filter-add { display: grid; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--wb-border); }
+.wb-filter-add > button { text-align: center; font-size: 16px; line-height: 1; padding: 5px; color: var(--muted); }
+.wb-filter-add form { display: grid; gap: 4px; }
+.wb-board .wb-filter-add input {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid #aaa69e;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 12px;
+}
+.wb-filter-add form button { text-align: center; border: 1px solid var(--wb-border); border-radius: 4px; font-size: 12px; }
+.wb-filter-range { display: grid; gap: 4px; margin-top: 4px; padding: 6px 4px 2px; border-top: 1px solid var(--wb-border); }
+.wb-filter-range label { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; gap: 6px; margin: 0; font-size: 11px; color: var(--muted); }
+.wb-board .wb-filter-range input {
+  height: 24px;
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  background: transparent;
+  font-size: 11px;
+}
+.wb-board .wb-search {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  background: transparent;
+  font-size: 12px;
+}
+.wb-tree-body { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.wb-tree-body summary { list-style: none; cursor: pointer; }
+.wb-tree-body summary::-webkit-details-marker { display: none; }
+.wb-tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 27px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wb-tree-row:hover { background: #29272008; }
+.wb-tree-row[aria-current] { background: #e9e6df; }
+.wb-tree-row::before { flex: none; }
+.wb-tree-branch > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 0 3px;
+  border: solid currentColor;
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+}
+.wb-tree-branch[open] > summary::before { transform: translateY(-2px) rotate(135deg); }
+.wb-tree-children { margin-left: 9px; padding-left: 9px; border-left: 1px solid var(--wb-border); }
+.wb-tree-leaf i {
+  position: relative;
+  display: block;
+  width: 9px;
+  height: 11px;
+  flex: 0 0 9px;
+  margin-left: 3px;
+  border: 1px solid #73716b;
+  border-radius: 1px;
+}
+.wb-tree-leaf i::after { content: ""; position: absolute; }
+.wb-tree-leaf i.wb-file-icon {
+  width: 10px;
+  height: 12px;
+  flex-basis: 10px;
+  border: 0;
+  border-radius: 0;
+  background: #5b8db8;
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+}
+.wb-file-icon::after {
+  inset: 3px 2px auto;
+  height: 1px;
+  background: #fff;
+  box-shadow: 0 2px #fff;
+}
+.wb-task-icon::after {
+  inset: 2px 1px;
+  background: #73716b;
+  border-radius: 1px;
+}
+.wb-tree-row[draggable="true"] { cursor: grab; }
+.wb-task-link { padding: 0; text-align: left; overflow-wrap: anywhere; }
+.wb-text-button { color: var(--muted); font-size: 12px; padding: 3px 6px; text-decoration: underline; text-underline-offset: 3px; }
+.wb-file-main { display: grid; min-width: 0; }
+.wb-file-meta { color: var(--muted); font-size: 11px; }
+
+
+.wb-empty { color: var(--muted); margin: 2px 0; padding-left: 7px; font-size: 12px; }
+
+/* 中间上方：项目日期与排期（固定高度内排下，字号偏小） */
+.wb-calendar {
+  grid-area: calendar;
+  min-width: 0;
+  /* 下边界对齐圆环 75% 处；任务行数多时向下伸展，最多占六成屏高，超出才滚动 */
+  min-height: max(var(--wb-cal-h, 0px), 172px);
+  max-height: 60svh;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 10px 20px 6px;
+  border-bottom: 1px solid var(--wb-border);
+}
+.wb-calendar-header { flex: none; display: flex; justify-content: space-between; gap: 8px 12px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 8px; }
+.wb-schedule-scroll { overflow: auto; min-height: 0; }
+.wb-calendar-header h2 { font-size: 14px; }
+.wb-calendar-tools { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
+.wb-tones { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; }
+.wb-tones span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.wb-tones i { width: 10px; height: 10px; border-radius: 2px; background: var(--tone); }
+.wb-deadline {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.wb-deadline:hover { background: #2927200b; }
+.wb-view-options {
+  display: inline-flex;
+  height: 24px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+}
+.wb-view-options button { padding: 0 8px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.wb-view-options button + button { border-left: 1px solid var(--wb-border); }
+.wb-view-options button[aria-pressed="true"], .wb-view-options button:hover { background: #e9e6df; color: var(--ink); }
+.wb-today-jump { border: 1px solid var(--muted); border-radius: 4px; color: var(--ink); padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+.wb-today-jump:hover { background: #e9e6df; color: var(--ink); }
+.wb-overview-open {
+  height: 24px;
+  padding: 0 11px;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.wb-overview-open:hover { background: #2927200b; }
+.wb-period { display: flex; align-items: center; }
+.wb-period { margin-top: 1px; margin-left: -5px; color: var(--muted); gap: 3px; white-space: nowrap; font-size: 12px; }
+.wb-icon { display: grid; place-items: center; padding: 0; }
+.wb-arrow { width: 20px; height: 20px; color: var(--ink); font-size: 18px; line-height: 1; }
+.wb-days {
+  --wb-tick-gap: clamp(1px, .27vw, 4px);
+  display: grid;
+  grid-template-columns: minmax(52px, min(22%, 132px)) minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 7px;
+  align-items: center;
+}
+.wb-lane-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; line-height: 1.5; }
+.wb-days.has-deadline { row-gap: 11px; padding-bottom: 10px; }
+.wb-axis, .wb-ticks { display: grid; grid-template-columns: repeat(var(--days), minmax(0, 1fr)); gap: var(--wb-tick-gap); }
+.wb-axis { align-items: center; min-height: 16px; font-size: 9px; line-height: 1; color: var(--muted); text-align: center; }
+.wb-axis .today {
+  justify-self: center;
+  min-width: 17px;
+  padding: 0 3px;
+  border-radius: 4px;
+  color: #fffdf7;
+  background: #3c3b39;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.wb-tick { display: flex; gap: 1px; height: 20px; }
+.wb-tick i { flex: 1; min-width: 0; border-radius: 3px; background: var(--wb-light); }
+.wb-tick.active i { background: var(--tone); }
+.wb-tick.deadline { position: relative; }
+.wb-deadline-arrow {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 50%;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+  border-top: 6px solid #171715;
+  border-bottom: 0;
+}
+/* 任务名：贴在排期条下方，与各自的日期段一一对应；重叠的任务顺延到下一行 */
+.wb-days { --row-h: 34px; }
+.wb-days.wb-dense { --row-h: 22px; }
+.wb-task-marks { position: relative; height: calc(var(--rows, 1) * var(--row-h)); transition: height .35s cubic-bezier(.4, 0, .2, 1); }
+.wb-task-mark {
+  position: absolute;
+  top: calc(var(--row) * var(--row-h));
+  left: calc(var(--from) * (100% + var(--wb-tick-gap)));
+  width: calc(var(--len) * (100% + var(--wb-tick-gap)) - var(--wb-tick-gap));
+  color: inherit;
+  font-size: 11px;
+  line-height: 13px;
+  text-decoration: none;
+}
+a.wb-task-mark:hover b { text-decoration: underline; }
+a.wb-task-mark:focus-visible { outline-offset: 2px; }
+.wb-task-mark i { display: block; height: 5px; margin-bottom: 3px; border-radius: 2px; background: var(--tone); }
+.wb-task-mark b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.wb-days.wb-dense .wb-task-mark b { -webkit-line-clamp: 1; }
+/* 全览弹窗里的月历：每天一格，每个任务一个方框 */
+.wb-month { flex: 1; min-height: min-content; display: flex; flex-direction: column; border: 1px solid var(--wb-border); }
+.wb-weekdays { flex: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; color: var(--muted); padding-block: 2px; font-size: 9px; line-height: 12px; }
+.wb-week { flex: 1 1 0; min-height: min-content; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--wb-border); }
+.wb-day { min-width: 0; display: grid; gap: 1px; align-content: start; padding: 1px 3px 2px; border-right: 1px solid #e5e2dd; }
+.wb-day:last-child { border-right: 0; }
+.wb-day > span { justify-self: end; font-size: 9px; line-height: 9px; }
+.wb-day.outside { background: #ebe8e24d; color: #77736d; }
+.wb-day .today { padding: 0 2px; background: #e5e1d9; border-radius: 2px; }
+.wb-day-blocks { display: flex; flex-wrap: wrap; gap: 2px; min-height: 8px; }
+.wb-day-blocks i { flex: none; width: 11px; height: 8px; border-radius: 2px; background: var(--tone); }
+
+/* 全览弹窗 */
+.wb-overview {
+  width: min(1120px, 78vw);
+  max-width: none;
+  height: min(760px, 85svh);
+  max-height: none;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--wb-border);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--paper) url("/paper.png") repeat;
+  background-size: 500px;
+}
+.wb-overview[open] { display: flex; flex-direction: column; }
+.wb-overview-box { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wb-overview-head { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 2px 24px 10px; }
+.wb-overview-head h2 { font-size: 18px; }
+.wb-overview-head .wb-period { font-size: 14px; }
+.wb-overview-head .wb-arrow { width: 24px; height: 24px; font-size: 20px; }
+.wb-overview-head .wb-tones { margin-left: auto; flex-wrap: wrap; font-size: 12px; }
+.wb-overview-head .wb-tones i { width: 12px; height: 12px; }
+.wb-close { width: 30px; height: 30px; border-radius: 4px; color: var(--muted); font: 22px/1 var(--sans); }
+.wb-close:hover { background: #2927200b; color: var(--ink); }
+.wb-overview-body { flex: 1 1 auto; min-height: 0; display: flex; padding: 0 24px 24px; overflow: auto; }
+.wb-overview .wb-weekdays { padding-block: 6px; font-size: 12px; line-height: 16px; }
+.wb-overview .wb-day { gap: 4px; padding: 5px 7px 6px; }
+.wb-overview .wb-day > span { font-size: 13px; line-height: 15px; }
+.wb-overview .wb-day-blocks { gap: 3px; min-height: 14px; }
+.wb-overview .wb-day-blocks i { width: 14px; height: 12px; border-radius: 3px; }
+
+
+@media (max-width: 880px) {
+  .wb-board { height: auto; min-height: 0; grid-template-columns: minmax(200px, 24%) minmax(0, 1fr); grid-template-rows: auto minmax(240px, 1fr); }
+  .wb-gauge { gap: 8px; }
+  .wb-calendar { min-height: max(var(--wb-cal-h, 0px), 172px); }
+  .wb-calendar-tools { gap: 8px; }
+  .wb-dir { min-height: 180px; }
+}
+@media (max-width: 680px) {
+  .wb-schedule-scroll .wb-days:not(.is-week) { min-width: 1080px; }
+  .wb-overview { width: calc(100vw - 24px); }
+  .wb-overview-head { padding-inline: 12px; }
+  .wb-overview-body { padding: 0 10px 12px; }
+  .wb-overview .wb-day { padding-inline: 3px; }
+  .wb-overview .wb-weekdays, .wb-overview .wb-day > span { font-size: 10px; }
+  .wb-overview .wb-day-blocks i { width: 7px; height: 7px; }
+}
+@media (max-width: 560px) {
+  .wb-board { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(260px, 1fr); grid-template-areas: "rail" "main"; }
+  .wb-rail { border-right: 0; border-bottom: 1px solid var(--wb-border); }
+  .wb-dir { flex: none; max-height: 260px; }
+  .wb-calendar { padding-inline: 10px; }
+  .wb-calendar { min-height: 0; }
+  .wb-calendar-header { gap: 6px; flex-wrap: wrap; }
+  .wb-calendar-header h2 { font-size: 13px; }
+  .wb-days { column-gap: 6px; }
+  .wb-axis { font-size: 8px; }
+  .wb-period { font-size: 11px; }
+  .wb-arrow { width: 17px; }
+}
+
+/* ---------- 动效（参考 Neral 动画包，按现有结构收敛） ---------- */
+/* 首载框架聚拢：左栏自左、排期自上、任务图自下，轻位移 + 淡入；不做裁剪，筛选下拉照常弹出。
+   标记由 ProjectShell 直接挂在对应元素上，避免为入场再渲染工作台。 */
+.wb-board[data-rail-enter] .wb-rail { animation: convergeLeft .5s cubic-bezier(.22, 1.1, .36, 1) backwards; }
+.wb-workbench[data-workbench-enter] > .wb-calendar { animation: convergeTop .5s cubic-bezier(.22, 1.1, .36, 1) .05s backwards; }
+.wb-workbench[data-workbench-enter] > .task-graph { animation: convergeBottom .5s cubic-bezier(.22, 1.1, .36, 1) .1s backwards; }
+@keyframes convergeLeft {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes convergeTop {
+  from { opacity: 0; transform: translateY(-12px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes convergeBottom {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+/* 竖向仪表生长与里程碑短促弹出；错峰延迟由组件限幅（≤350ms），密集里程碑直接呈现。 */
+.wb-meter > i { animation: meterGrow .8s cubic-bezier(.2, .8, .3, 1); transform-origin: top; }
+.wb-meter:not([data-dense]) b { animation: nodePop .4s ease backwards; }
+@keyframes meterGrow {
+  from { transform: scaleY(0); }
+}
+@keyframes nodePop {
+  from { opacity: 0; transform: scale(.4); }
+  to { opacity: 1; transform: scale(1); }
+}
+/* 原生目录筛选下拉：轻回弹，保持 details 的原生键盘与焦点行为。 */
+.wb-filter[open] > nav { animation: filterSpring .3s cubic-bezier(.34, 1.56, .64, 1); transform-origin: top center; }
+@keyframes filterSpring {
+  from { opacity: 0; transform: translateY(-6px) scale(.92); }
+  to { opacity: 1; transform: none; }
+}
+/* 月历全览：沿用原生 dialog，居中缩放开合与背景渐入；背景只弱化需要退后的区域。 */
+.wb-overview[open] { animation: iosOpen .28s cubic-bezier(.2, .8, .2, 1); transform-origin: center; }
+.wb-overview.is-closing { animation: iosClose .18s cubic-bezier(.4, 0, .6, 1) forwards; }
+.wb-overview[open]::backdrop { animation: backdropIn .28s ease; }
+.wb-overview.is-closing::backdrop { animation: backdropOut .18s ease forwards; }
+@keyframes iosOpen {
+  from { opacity: 0; transform: scale(.8); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes iosClose {
+  to { opacity: 0; transform: scale(.85); }
+}
+@keyframes backdropIn {
+  from { opacity: 0; }
+}
+@keyframes backdropOut {
+  to { opacity: 0; }
+}
+/* 有效动效设置由 html[data-neral-motion] 统一驱动；用户手动关闭时即使系统开启减少动态也保持动画。 */
+html[data-neral-motion="reduce"] .wb-board[data-rail-enter] .wb-rail,
+html[data-neral-motion="reduce"] .wb-workbench[data-workbench-enter] > .wb-calendar,
+html[data-neral-motion="reduce"] .wb-workbench[data-workbench-enter] > .task-graph,
+html[data-neral-motion="reduce"] .wb-meter > i,
+html[data-neral-motion="reduce"] .wb-meter:not([data-dense]) b,
+html[data-neral-motion="reduce"] .wb-filter[open] > nav,
+html[data-neral-motion="reduce"] .wb-overview[open],
+html[data-neral-motion="reduce"] .wb-overview.is-closing,
+html[data-neral-motion="reduce"] .wb-overview[open]::backdrop,
+html[data-neral-motion="reduce"] .wb-overview.is-closing::backdrop { animation: none; }
+html[data-neral-motion="reduce"] .wb-task-marks { transition: none; }
+html[data-neral-motion="reduce"] .wb-dim { transition: none; }
+
+/* 排期 ‹ › 方向翻页：只在新时段内容上做一次轻微横向滑入，不改变滚动位置与布局。 */
+.wb-schedule-turn.is-next { animation: wbTurnNext .24s cubic-bezier(.2, .8, .2, 1); }
+.wb-schedule-turn.is-prev { animation: wbTurnPrev .24s cubic-bezier(.2, .8, .2, 1); }
+@keyframes wbTurnNext {
+  from { opacity: .35; transform: translateX(16px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes wbTurnPrev {
+  from { opacity: .35; transform: translateX(-16px); }
+  to { opacity: 1; transform: none; }
+}
+html[data-neral-motion="reduce"] .wb-schedule-turn { animation: none; }
