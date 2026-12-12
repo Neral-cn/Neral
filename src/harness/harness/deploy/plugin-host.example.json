@@ -1,0 +1,17 @@
+{
+  "mcp": [
+    {
+      "id": "filesystem",
+      "command": "/usr/local/bin/node",
+      "args": ["/opt/neral/plugins/filesystem/dist/index.js", "."],
+      "tools": ["list_directory"]
+    }
+  ],
+  "commands": [
+    {
+      "id": "verify",
+      "command": "/usr/local/bin/node",
+      "args": ["/opt/neral/plugins/verify.mjs"]
+    }
+  ]
+}

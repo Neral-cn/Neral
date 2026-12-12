@@ -1,0 +1,18 @@
+{
+  "repository_id": "sample",
+  "project_id": "REPLACE_WITH_PROJECT_ID",
+  "base_commit": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "source": "/opt/neral/source",
+  "git_command": "/usr/bin/git",
+  "checks": [
+    {
+      "id": "test",
+      "command": "/usr/local/bin/node",
+      "args": [
+        "-e",
+        "const {globSync}=require('node:fs'); const files=globSync('test/**/*.test.{js,cjs,mjs}'); if (!files.length) { console.error('No test files under test/'); process.exit(1); } const result=require('node:child_process').spawnSync(process.execPath,['--test',...files],{stdio:'inherit'}); process.exitCode=result.status ?? 1;"
+      ],
+      "required": true
+    }
+  ]
+}

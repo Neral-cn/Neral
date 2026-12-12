@@ -1,0 +1,33 @@
+{
+  "name": "neral-web",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "start": "node start.mjs",
+    "start:proxy": "node server.mjs",
+    "start:selfhosted": "node selfhosted/server.mjs",
+    "bootstrap:selfhosted": "node selfhosted/cli.mjs bootstrap",
+    "test:selfhosted": "node --test selfhosted/test/integration.test.mjs selfhosted/test/ai.test.mjs desktop-collab/network.test.cjs",
+    "typecheck": "tsc --noEmit",
+    "mock:test": "node mock/smoke.mjs && node mock/fixes-regression.mjs && node mock/ai-smoke.mjs && node mock/browser-regression.mjs",
+    "test:desktop": "node --test workbench-browser.test.mjs && node desktop-workspace.test.mjs",
+    "regression": "node mock/fixes-regression.mjs",
+    "ai:test": "node mock/ai-smoke.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

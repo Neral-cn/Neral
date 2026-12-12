@@ -1,0 +1,11 @@
+{
+  "repositories": [
+    {
+      "repository_id": "sample",
+      "project_id": "REPLACE_WITH_PROJECT_ID",
+      "base_commit": "REPLACE_WITH_FULL_COMMIT_SHA",
+      "task_ids": ["REPLACE_WITH_CODING_TASK_ID"],
+      "agent_ids": ["REPLACE_WITH_AGENT_ID"]
+    }
+  ]
+}

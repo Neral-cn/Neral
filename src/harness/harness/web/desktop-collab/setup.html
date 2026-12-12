@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>初始化 Neral 协作</title>
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+  <main class="card">
+    <div class="brand" aria-hidden="true">Neral</div>
+    <p class="eyebrow">多人协作 · 首次启动</p>
+    <h1>创建首个管理员</h1>
+    <p class="lead">这是本机第一次启动协作服务。请设置管理员账号；该账号之后用于创建项目、邀请成员和验收交付。</p>
+    <p class="local-note">初始化入口只在本机窗口可用，服务不会提供远程初始化接口。</p>
+
+    <form id="setup-form" autocomplete="off" novalidate>
+      <label class="field">
+        <span>管理员用户名</span>
+        <input id="username" name="username" type="text" maxlength="32" autocomplete="username" spellcheck="false" autofocus>
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input id="password" name="password" type="password" maxlength="1024" autocomplete="new-password">
+      </label>
+      <label class="field">
+        <span>确认密码</span>
+        <input id="confirm" name="confirm" type="password" maxlength="1024" autocomplete="new-password">
+      </label>
+      <p class="hint">用户名 2–32 个字符；密码至少 10 个字符。没有默认密码，也不会自动生成密码。</p>
+      <p id="error" class="error" role="alert" hidden></p>
+      <button id="submit" type="submit">创建管理员并打开工作台</button>
+    </form>
+
+    <section id="success" class="success" hidden>
+      <h2>管理员已创建</h2>
+      <p>账号 <strong id="success-user"></strong> 已就绪，正在打开工作台。</p>
+      <p class="hint">请使用刚才设置的密码在登录页登录。</p>
+    </section>
+
+    <footer class="foot">
+      <span>数据目录</span>
+      <code id="data-dir">正在读取…</code>
+    </footer>
+  </main>
+  <script src="setup.js"></script>
+</body>
+</html>

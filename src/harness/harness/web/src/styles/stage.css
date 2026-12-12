@@ -1,0 +1,222 @@
+/* ---------- 角色舞台：叠在真实界面上的图标 + 像素角色 ---------- */
+.ns-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ns-stage[hidden] { display: none; }
+.ns-icon,
+.ns-mask {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  will-change: transform;
+}
+.ns-icon { width: 54px; height: 54px; color: #1f1f1d; }
+.ns-mask { border-radius: 50%; background: #1f1f1d; }
+.ns-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  image-rendering: pixelated;
+}
+
+/* 舞台启用时，首页的真实图标交给舞台绘制（保留占位，布局不变）。 */
+body.ns-on .hero-star { visibility: hidden; }
+body.ns-on .hero-star .hero-mark { animation: none; }
+
+/* 项目页：侧栏顶部留出角色座位，返回箭头和字标移到座位右上方。 */
+.wb-dock { display: none; }
+body.ns-on .wb-rail > .wb-tools {
+  display: grid;
+  grid-template-columns: calc(67px * var(--ns-k, 1) + 38px) auto auto;
+  grid-template-rows: minmax(0, 1fr) 54px;
+  align-items: start;
+  column-gap: 5px;
+  min-height: calc(89.7px * var(--ns-k, 1) + 49px);
+  padding: 8px 9px;
+}
+body.ns-on .wb-rail > .wb-tools .wb-dock { display: block; grid-column: 1; grid-row: 2; width: 54px; height: 54px; }
+body.ns-on .wb-rail > .wb-tools .wb-back { grid-column: 2; grid-row: 1; }
+body.ns-on .wb-rail > .wb-tools img { grid-column: 3; grid-row: 1; width: 66px; margin-top: 3px; }
+
+/* ---------- 点击区：六芒星和角色 ---------- */
+.ns-hit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 11;
+  display: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: transparent;
+  font-size: 0;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background .15s ease;
+}
+.ns-hit[hidden] { display: none; }
+.ns-hit-icon { position: fixed; }
+.ns-hit-icon:hover { background: rgba(156, 192, 238, .2); }
+.ns-hit-icon:focus-visible { outline: 2px solid #6f9fe0; outline-offset: 3px; }
+
+/* 跟着项目箱飞的项目名 */
+.ns-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 8px;
+  border: 2px solid #221a25;
+  border-radius: 999px;
+  background: #fffdf8;
+  color: #221a25;
+  font: 600 12px/1.5 var(--sans, "Microsoft YaHei", sans-serif);
+  box-shadow: 2px 2px 0 rgba(34, 26, 37, .28);
+}
+
+/* ---------- 工具箱弹窗：奶油色面板、深色描边，左侧尖角指向六芒星 ---------- */
+.ns-toolbox {
+  --ns-panel: #fbf3ec;
+  --ns-edge: #2a222a;
+  position: fixed;
+  z-index: 9;
+  width: 340px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border: 2px solid var(--ns-edge);
+  border-radius: 14px;
+  background: var(--ns-panel);
+  color: #3a3038;
+  font: 13px/1.5 var(--sans, "Microsoft YaHei", sans-serif);
+  transform-origin: 0 0;
+  opacity: 0;
+  transform: translateX(-8px) scale(.96);
+  transition: opacity .16s ease, transform .16s ease;
+}
+.ns-toolbox::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: calc(var(--ns-notch, 60px) - 7px);
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  background: var(--ns-panel);
+  border-left: 2px solid var(--ns-edge);
+  border-bottom: 2px solid var(--ns-edge);
+  transform: rotate(45deg);
+}
+.ns-toolbox[hidden] { display: none; }
+.ns-toolbox.is-open { opacity: 1; transform: none; animation: ns-pop .2s cubic-bezier(.2, 1.3, .4, 1); }
+@keyframes ns-pop {
+  from { opacity: 0; transform: translateX(-10px) scale(.95); }
+}
+.ns-toolbox p { margin: 0; }
+.ns-toolbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 10px 6px 14px;
+}
+.ns-toolbox-head strong { font-size: 13px; letter-spacing: .04em; }
+.ns-toolbox-close {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: #706d67;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ns-toolbox-close:hover { background: #ece8df; color: #23221f; }
+.ns-toolbox-now { display: flex; align-items: baseline; gap: 10px; padding: 0 12px 8px; }
+.ns-clock { font-size: 30px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.ns-date { color: #706d67; font-size: 12px; }
+.ns-toolbox-project { padding: 8px 12px 10px; border-top: 1px dashed #d4d0c9; }
+.ns-muted { color: #706d67; font-size: 12px; }
+.ns-project-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ns-project-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ns-project-row span { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ns-bar { height: 6px; margin-top: 5px; border-radius: 3px; background: #e4e0d8; overflow: hidden; }
+.ns-bar i { display: block; height: 100%; border-radius: 3px; background: #6f9fe0; transition: width .4s ease; }
+.ns-task { margin-top: 8px !important; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ns-task em { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: #e9f0fb; color: #3f6fb5; font-style: normal; font-size: 11px; }
+.ns-steps { list-style: none; margin: 6px 0 0; padding: 0; max-height: 112px; overflow: auto; }
+.ns-steps li { display: grid; grid-template-columns: 14px auto 1fr; align-items: center; gap: 6px; padding: 1px 0; font-size: 12px; }
+.ns-steps li i { width: 8px; height: 8px; margin: 0 3px; border-radius: 50%; background: #c4c0b8; }
+.ns-steps li.is-ok i { background: #4c9a6a; }
+.ns-steps li.is-running i { background: #6f9fe0; animation: ns-pulse 1s ease-in-out infinite; }
+.ns-steps li.is-error i { background: #d9534f; }
+.ns-steps li.is-waiting i { background: #c9a227; }
+.ns-steps li span { white-space: nowrap; }
+.ns-steps li small { color: #706d67; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes ns-pulse { 50% { opacity: .35; } }
+.ns-chat {
+  flex: 1 1 auto;
+  min-height: 92px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px dashed #d9cdc3;
+  background: #f6ebe2;
+}
+.ns-msg {
+  max-width: 84%;
+  padding: 5px 10px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ns-msg.is-me { align-self: flex-end; background: #2a222a; color: #fff; border-bottom-right-radius: 3px; }
+.ns-msg.is-her { align-self: flex-start; background: #fff; border: 1px solid #d4d0c9; border-bottom-left-radius: 3px; }
+.ns-msg.is-error { color: #b3261e; }
+.ns-msg.is-thinking { color: #706d67; }
+.ns-ask { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #d9cdc3; border-radius: 0 0 12px 12px; }
+.ns-ask input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1.5px solid #cbc7be;
+  border-radius: 9px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+.ns-ask input:focus { outline: none; border-color: #6f9fe0; }
+.ns-ask button {
+  flex: none;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: #2a222a;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.ns-ask button:disabled { opacity: .45; cursor: default; }
+
+/* ---------- 项目入库：箱子落地前目录里的项目行先不显示，落地时高亮 ---------- */
+.wb-dir.is-intake-hide .wb-tree-body > .wb-tree-branch { visibility: hidden; }
+.wb-dir.is-intake-land .wb-tree-body > .wb-tree-branch > .wb-tree-row { animation: ns-row-land 1.5s ease-out; }
+@keyframes ns-row-land {
+  0% { background: #cfe0f7; box-shadow: inset 3px 0 0 #6f9fe0; transform: translateX(-8px); }
+  22% { transform: translateX(0); }
+  100% { background: transparent; box-shadow: inset 3px 0 0 transparent; }
+}

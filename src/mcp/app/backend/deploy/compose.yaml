@@ -1,0 +1,61 @@
+name: neral
+services:
+  host:
+    image: ${NERAL_IMAGE:-neral-private:0.1.0}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      NERAL_PUBLIC_ORIGIN: ${NERAL_PUBLIC_ORIGIN:?Set the client-facing HTTPS origin}
+      NERAL_HTTP_BIND: 127.0.0.1
+      NERAL_PORT: "4380"
+      NERAL_IROH_BIND: 0.0.0.0:4337
+      NERAL_IROH_ADVERTISE: ${NERAL_IROH_ADVERTISE:-}
+      NERAL_RELAY_URL: ${NERAL_RELAY_URL:-}
+      NERAL_ENTERPRISE_SEED: "1"
+      NERAL_SEED_BIND: 0.0.0.0:4256
+      NERAL_SEED_ADVERTISE: ${NERAL_SEED_ADVERTISE:-}
+      NERAL_SEED_CAPACITY: ${NERAL_SEED_CAPACITY:-10737418240}
+    volumes:
+      - state:/var/lib/neral
+    ports:
+      - "${NERAL_HTTPS_LISTEN_IP:-127.0.0.1}:${NERAL_HTTPS_PORT:-443}:8443/tcp"
+      - "${NERAL_PEER_LISTEN_IP:-127.0.0.1}:${NERAL_TRACKER_PORT:-4337}:4337/udp"
+      - "${NERAL_PEER_LISTEN_IP:-127.0.0.1}:${NERAL_SEED_PORT:-4256}:4256/udp"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.NERAL_PORT+'/api/health',{signal:AbortSignal.timeout(1500)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    stop_grace_period: 30s
+  gateway:
+    image: ${NERAL_GATEWAY_IMAGE:-caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d}
+    depends_on:
+      host:
+        condition: service_healthy
+        restart: true
+    network_mode: service:host
+    restart: unless-stopped
+    environment:
+      NERAL_SERVER_NAME: ${NERAL_SERVER_NAME:?Set the TLS certificate hostname}
+    healthcheck:
+      test: [CMD, wget, -q, -T, "2", -O, /dev/null, "http://127.0.0.1:8081/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${NERAL_TLS_DIR:-./tls}
+        target: /certs
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  state:

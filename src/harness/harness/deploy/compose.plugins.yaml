@@ -1,0 +1,59 @@
+services:
+  harness-worker:
+    environment:
+      HARNESS_PLUGINS_FILE: /etc/neral/plugins/plugins.json
+      HARNESS_PLUGIN_SOCKET: /var/lib/neral/plugin-link/plugins.sock
+      HARNESS_PLUGIN_HOST_TOKEN: ${HARNESS_PLUGIN_HOST_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ${HARNESS_PLUGINS_DIR:-./plugins}
+        target: /etc/neral/plugins
+        read_only: true
+        bind:
+          create_host_path: false
+      - neral_plugin_link:/var/lib/neral/plugin-link:ro
+    depends_on:
+      plugin-host:
+        condition: service_healthy
+
+  plugin-host:
+    image: ${HARNESS_PLUGIN_IMAGE:-${HARNESS_IMAGE:-neral-harness:h09-h10}}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "1.0"
+    mem_limit: 512m
+    pids_limit: 80
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
+    command: ["node", "harness/src/plugins/main.mjs"]
+    environment:
+      HARNESS_PLUGIN_HOST_FILE: /etc/neral/plugin-host.json
+      HARNESS_PLUGIN_SOCKET: /var/lib/neral/plugin-link/plugins.sock
+      HARNESS_PLUGIN_HOST_TOKEN: ${HARNESS_PLUGIN_HOST_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ${HARNESS_PLUGIN_HOST_FILE:-./plugins/local.json}
+        target: /etc/neral/plugin-host.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HARNESS_PLUGIN_BUNDLES_DIR:-./plugin-bundles}
+        target: /opt/neral/plugins
+        read_only: true
+        bind:
+          create_host_path: false
+      - neral_plugin_link:/var/lib/neral/plugin-link
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "import {createLocalPluginClient} from './harness/src/plugins/local.mjs'; process.exitCode = await createLocalPluginClient(process.env.HARNESS_PLUGIN_SOCKET, {authToken: process.env.HARNESS_PLUGIN_HOST_TOKEN}).ready() ? 0 : 1;"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+volumes:
+  neral_plugin_link: {}

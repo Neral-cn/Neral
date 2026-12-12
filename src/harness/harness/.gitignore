@@ -1,0 +1,10 @@
+node_modules/
+*.sqlite*
+*.key
+.env
+deploy/secrets/
+deploy/routes.json
+deploy/plugins/
+deploy/plugin-bundles/
+deploy/coding/
+web/dist/

@@ -1,0 +1,7 @@
+node_modules/
+*.key
+*.sqlite*
+.env
+src/mcp/app/runtime/node.exe
+src/harness/harness/web/dist/
+**/out-workspace-*/

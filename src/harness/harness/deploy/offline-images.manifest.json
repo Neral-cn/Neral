@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "release": "h09-h10",
+  "status": "PENDING_RELEASE_DIGESTS",
+  "source_revision": null,
+  "platform": null,
+  "archive": {
+    "file": "neral-offline-images.tar",
+    "sha256": null,
+    "checksum_file": "neral-offline-images.tar.sha256"
+  },
+  "images": [
+    {
+      "role": "api_and_worker",
+      "tag": "neral-harness:h09-h10",
+      "manifest_digest": "sha256:<replace-with-signed-release-manifest-digest>",
+      "image_id": "sha256:<replace-with-local-image-config-digest>"
+    },
+    {
+      "role": "build_base",
+      "tag": "node:24.18.0-bookworm-slim",
+      "manifest_digest": "sha256:<replace-with-node-manifest-digest>",
+      "image_id": "sha256:<replace-with-local-image-config-digest>"
+    },
+    {
+      "role": "run_database",
+      "tag": "postgres:16.6-alpine",
+      "manifest_digest": "sha256:<replace-with-postgres-manifest-digest>",
+      "image_id": "sha256:<replace-with-local-image-config-digest>"
+    }
+  ],
+  "commands": {
+    "export": "docker save --output neral-offline-images.tar neral-harness:h09-h10 node:24.18.0-bookworm-slim postgres:16.6-alpine",
+    "record_archive_checksum": "sha256sum neral-offline-images.tar > neral-offline-images.tar.sha256",
+    "verify_archive_checksum": "sha256sum --check --strict neral-offline-images.tar.sha256",
+    "import": "docker load --input neral-offline-images.tar",
+    "list_loaded_image_ids_and_platforms": "docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}' neral-harness:h09-h10 node:24.18.0-bookworm-slim postgres:16.6-alpine"
+  },
+  "air_gap_verification": [
+    "Verify the detached manifest signature using the trusted release key before importing. Fill every release, digest, image ID, platform and checksum field on the publishing host.",
+    "Compare the archive SHA-256 to the signed manifest in addition to checking the transported checksum file.",
+    "Compare each loaded tag's local image ID and platform to the signed record, including after import onto an empty host. Docker archive import may omit registry RepoDigests.",
+    "Run the fixed Compose startup with pull_policy never and no build. Keep the host disconnected from public networks.",
+    "Record healthz, readyz, worker lease/fence, approved intranet connectivity and denied public egress, then run the registration-to-submission rehearsal."
+  ]
+}

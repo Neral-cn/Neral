@@ -1,0 +1,14 @@
+{
+  "status": "Draft",
+  "revision": "draft-1",
+  "record": {
+    "project_id": "project_fixture_1",
+    "member_id": "member_fixture_1",
+    "task_id": "task_fixture_1",
+    "task_rev": 4,
+    "plan_rev": 3,
+    "file_id": "file_fixture_1",
+    "version_id": "version_fixture_1",
+    "idempotency_key": "op_fixture_complete_1"
+  }
+}

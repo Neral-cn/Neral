@@ -1,0 +1,158 @@
+{
+  "status": "Draft",
+  "revision": "draft-1",
+  "project": {
+    "project_id": "project_fixture_1",
+    "name": "协作夹具",
+    "goal": "整理文档",
+    "plan_rev": 3
+  },
+  "members": [
+    {
+      "project_id": "project_fixture_1",
+      "member_id": "member_fixture_1",
+      "membership_state": "joined",
+      "display_name": "示例成员",
+      "handle": "tester",
+      "job_title": "编辑",
+      "role": "member"
+    },
+    {
+      "project_id": "project_fixture_1",
+      "member_id": "member_fixture_2",
+      "membership_state": "pending",
+      "display_name": "待加入成员",
+      "role": "member"
+    }
+  ],
+  "invite": {
+    "invite_id": "invite_fixture_1",
+    "project_id": "project_fixture_1",
+    "target_member_id": "member_fixture_2",
+    "state": "unused",
+    "expires_at": "2026-12-08T04:00:00Z"
+  },
+  "session": {
+    "session_id": "session_fixture_1",
+    "project_id": "project_fixture_1",
+    "member_id": "member_fixture_1",
+    "expires_at": "2026-12-08T04:00:00Z",
+    "revoked_at": null
+  },
+  "preferences": {
+    "project_id": "project_fixture_1",
+    "member_id": "member_fixture_2",
+    "strengths": [
+      "校对"
+    ],
+    "preferences": [
+      "文本"
+    ],
+    "constraints": []
+  },
+  "tasks": [
+    {
+      "project_id": "project_fixture_1",
+      "task_id": "task_fixture_1",
+      "assignee_member_id": "member_fixture_1",
+      "title": "整理文档",
+      "state": "completed",
+      "weight": 2,
+      "task_rev": 4
+    },
+    {
+      "project_id": "project_fixture_1",
+      "task_id": "task_fixture_2",
+      "assignee_member_id": "member_fixture_2",
+      "title": "校对文档",
+      "state": "open",
+      "weight": 3,
+      "task_rev": 1
+    },
+    {
+      "project_id": "project_fixture_1",
+      "task_id": "task_fixture_3",
+      "assignee_member_id": null,
+      "title": "编制目录",
+      "state": "open",
+      "weight": 5,
+      "task_rev": 1
+    }
+  ],
+  "dependencies": [
+    {
+      "task_id": "task_fixture_2",
+      "depends_on_task_id": "task_fixture_1"
+    }
+  ],
+  "file": {
+    "file_id": "file_fixture_1",
+    "project_id": "project_fixture_1",
+    "versions": [
+      {
+        "version_id": "version_fixture_1",
+        "task_id": "task_fixture_1",
+        "member_id": "member_fixture_1",
+        "name": "document.md",
+        "type": "文档",
+        "size_bytes": 320,
+        "seed_metadata_ref": "seed_fixture_1"
+      },
+      {
+        "version_id": "version_fixture_2",
+        "task_id": "task_fixture_1",
+        "member_id": "member_fixture_1",
+        "name": "document.md",
+        "type": "文档",
+        "size_bytes": 440,
+        "seed_metadata_ref": "seed_fixture_2"
+      }
+    ]
+  },
+  "completion": {
+    "completion_id": "completion_fixture_1",
+    "project_id": "project_fixture_1",
+    "task_id": "task_fixture_1",
+    "task_rev": 4,
+    "member_id": "member_fixture_1",
+    "version_id": "version_fixture_1"
+  },
+  "progress": {
+    "project_id": "project_fixture_1",
+    "completed_tasks": 1,
+    "total_tasks": 3,
+    "completed_weight": 2,
+    "total_weight": 10
+  },
+  "event": {
+    "project_id": "project_fixture_1",
+    "cursor": 7,
+    "type": "task.completed",
+    "actor_member_id": "member_fixture_1",
+    "task_id": "task_fixture_1",
+    "occurred_at": "2026-12-07T04:00:00Z"
+  },
+  "receipt": {
+    "project_id": "project_fixture_1",
+    "operation": "complete_task",
+    "idempotency_key": "op_fixture_complete_1",
+    "result": {
+      "completion_id": "completion_fixture_1",
+      "task_rev": 4
+    }
+  },
+  "errors": {
+    "revision": {
+      "status": 409,
+      "code": "REVISION_CONFLICT",
+      "details": {
+        "current_plan_rev": 3
+      }
+    },
+    "idempotency": {
+      "status": 409,
+      "code": "IDEMPOTENCY_CONFLICT",
+      "details": {}
+    }
+  }
+}

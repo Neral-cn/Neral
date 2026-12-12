@@ -1,0 +1,154 @@
+/* Neral 首页像素角色动画 + 项目切换吸入/出场转场 */
+.neral-home-mascot {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 118px;
+  margin: 4px 0 18px;
+  padding: 0 2px 0 0;
+  border-bottom: 1.5px solid #23221f;
+  user-select: none;
+}
+
+.neral-mascot-stage {
+  position: relative;
+  width: 240px;
+  height: 116px;
+  cursor: pointer;
+  overflow: visible;
+}
+
+/* 正式六向图标（以中心圆点固定旋转原点） */
+.neral-mascot-icon {
+  position: absolute;
+  left: 10px;
+  top: 6px;
+  width: 84px;
+  height: 84px;
+  pointer-events: none;
+}
+.neral-mascot-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+.neral-mascot-icon .nm-rays {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 120ms cubic-bezier(.22, 1, .36, 1);
+}
+.neral-mascot-stage[data-state="drop-rot"] .nm-rays,
+.neral-mascot-stage[data-state="drop-slip"] .nm-rays,
+.neral-mascot-stage[data-state="drop-air"] .nm-rays,
+.neral-mascot-stage[data-state="drop-land"] .nm-rays {
+  transform: rotate(90deg);
+}
+
+/* 工作循环图层（与正式图标中心对齐，最近邻像素缩放） */
+.neral-mascot-idle {
+  position: absolute;
+  left: -26px;
+  top: -30px;
+  width: 156px;
+  height: 156px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  animation: nmIdleBob 2.4s steps(2, end) infinite;
+}
+.neral-mascot-stage[data-phase="falling"] .neral-mascot-idle,
+.neral-mascot-stage[data-phase="portal"] .neral-mascot-idle {
+  opacity: 0;
+}
+.neral-mascot-stage[data-phase="idle"] .neral-mascot-icon {
+  opacity: 0;
+}
+
+@keyframes nmIdleBob {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-2px); }
+}
+
+/* 掉落角色独立图层（落点锚定在真实底边框上沿） */
+.neral-mascot-actor {
+  position: absolute;
+  left: 74px;
+  top: -6px;
+  width: 78px;
+  height: auto;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: 50% 88%;
+  will-change: transform, opacity;
+}
+.neral-mascot-actor.is-visible {
+  opacity: 1;
+}
+
+.neral-mascot-hint {
+  margin: 0 0 8px;
+  font-size: 11px;
+  color: #706d67;
+  letter-spacing: .04em;
+  opacity: .78;
+}
+
+/* 项目转场覆盖层（吸入 / 出场） */
+.neral-portal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  background: rgba(248, 245, 239, 0.28);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.neral-portal-overlay.is-active {
+  opacity: 1;
+}
+.neral-portal-core {
+  position: fixed;
+  width: 164px;
+  height: 164px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+}
+.neral-portal-sprite {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  will-change: transform, opacity;
+}
+.neral-portal-empty-icon {
+  position: absolute;
+  width: 78px;
+  height: 78px;
+  opacity: 0;
+}
+.neral-portal-empty-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.neral-portal-empty-icon .nm-rays {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+html:not([data-neral-motion="full"]) {
+  .neral-mascot-idle { animation: none; }
+  .neral-mascot-icon .nm-rays { transition: none; }
+  .neral-portal-overlay { display: none !important; }
+}

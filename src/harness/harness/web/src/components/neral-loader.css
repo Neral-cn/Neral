@@ -1,0 +1,66 @@
+/* Neral 图标加载动画（交付包 neral-loader.css 移植）。
+   默认组件参数：交替呼吸旋转 + 舒缓节奏 + 按钮内联尺寸。 */
+
+.neral-loader {
+  --nl-size: 64px;
+  --nl-ink: #1f1f1d;
+  --nl-spin-dur: 7.2s;
+  --nl-wave-dur: 1.8s;
+  display: inline-grid;
+  place-items: center;
+  width: var(--nl-size);
+  height: var(--nl-size);
+  flex: none;
+  vertical-align: middle;
+}
+
+.neral-loader svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.neral-loader .nl-core { fill: var(--nl-ink); }
+
+.neral-loader .nl-rays {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nlRotate var(--nl-spin-dur) linear infinite;
+}
+
+.neral-loader .nl-ray {
+  stroke: var(--nl-ink);
+  stroke-width: 18;
+  stroke-linecap: round;
+  animation: nlFlicker var(--nl-wave-dur) cubic-bezier(.42, 0, .58, 1) infinite;
+}
+
+/* 6 条射线按顺时针错开 1/6 周期，形成连续的忽暗忽明流光波。 */
+.neral-loader .nl-ray:nth-child(1) { animation-delay: calc(var(--nl-wave-dur) * 0 / -6); }
+.neral-loader .nl-ray:nth-child(2) { animation-delay: calc(var(--nl-wave-dur) * 5 / -6); }
+.neral-loader .nl-ray:nth-child(3) { animation-delay: calc(var(--nl-wave-dur) * 4 / -6); }
+.neral-loader .nl-ray:nth-child(4) { animation-delay: calc(var(--nl-wave-dur) * 3 / -6); }
+.neral-loader .nl-ray:nth-child(5) { animation-delay: calc(var(--nl-wave-dur) * 2 / -6); }
+.neral-loader .nl-ray:nth-child(6) { animation-delay: calc(var(--nl-wave-dur) * 1 / -6); }
+
+/* 定点追光：射线骨架不动，光影顺时针明暗流转。 */
+.neral-loader.mode-chase .nl-rays { animation: none; }
+
+/* 交替呼吸旋转：奇偶对角射线交替明暗并随整体旋转。 */
+.neral-loader.mode-breathe .nl-ray:nth-child(odd) { animation-delay: 0s; }
+.neral-loader.mode-breathe .nl-ray:nth-child(even) { animation-delay: calc(var(--nl-wave-dur) * -0.5); }
+
+.neral-loader.sz-sm { --nl-size: 18px; }
+.neral-loader.sz-md { --nl-size: 40px; }
+.neral-loader.sz-lg { --nl-size: 72px; }
+
+/* 按钮内联：与文字同排，深色按钮上改用纸色。 */
+.neral-loader.sz-sm { margin-right: 1px; }
+button .neral-loader { pointer-events: none; }
+.solid .neral-loader, .is-done .neral-loader, .wb-celebrate .neral-loader, .pill.is-dark .neral-loader { --nl-ink: #f8f5ef; }
+
+@keyframes nlRotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes nlFlicker {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.16; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neral-loader .nl-rays,
+  .neral-loader .nl-ray { animation: none !important; opacity: 1 !important; }
+}

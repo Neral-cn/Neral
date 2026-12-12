@@ -1,0 +1,10 @@
+**
+!package.json
+!package-lock.json
+!src/
+!src/**
+!scripts/
+!scripts/host-control.mjs
+!scripts/neral-file-client.mjs
+!deploy/
+!deploy/Dockerfile

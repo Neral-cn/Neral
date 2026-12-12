@@ -1,0 +1,8 @@
+services:
+  host:
+    volumes:
+      - type: bind
+        source: ${NERAL_RESTORE_ROOT:?Set the absolute restored data directory}
+        target: /var/lib/neral
+        bind:
+          create_host_path: false

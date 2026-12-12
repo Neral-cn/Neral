@@ -1,0 +1,228 @@
+// 协作版构建：把正式 selfhosted 服务打成 CommonJS bundle，复制 React 构建产物，
+// 再用本机已有的 Electron / electron-builder 生成单文件 portable EXE。
+//
+// 关键点：
+// - 不修改 selfhosted 源码；只在 esbuild 内存中替换桌面端路径解析和 Argon2 实现。
+// - Electron 的 BoringSSL 不提供 crypto.argon2，因此优先用原生实现，遇到
+//   ERR_CRYPTO_ARGON2_NOT_SUPPORTED 时回退到 @noble/hashes 的纯 JS Argon2id。
+// - 输出只写入 desktop-collab/，不接触 desktop/out、exe版本库或已有发布记录。
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const collab = path.dirname(fileURLToPath(import.meta.url));
+const web = path.resolve(collab, '..');
+const desktop = path.join(web, 'desktop');
+const requireDesktop = createRequire(path.join(desktop, 'package.json'));
+const { build } = requireDesktop('esbuild');
+
+const NOBLE_ARGON2 = path.join(desktop, 'node_modules', '@noble', 'hashes', 'argon2.js');
+const DIST_SRC = path.join(web, 'dist');
+const DIST_OUT = path.join(collab, 'dist');
+const SERVER_OUT = path.join(collab, 'server.cjs');
+const ENTRY = path.join(collab, '.server-entry.mjs');
+
+function fail(message) {
+  throw new Error('[collab] ' + message);
+}
+
+function patchServer(source) {
+  const distNeedle = `  const dist = config.webRoot
+    ? path.resolve(config.webRoot)
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');`;
+  if (!source.includes(distNeedle)) fail('server.mjs 的 dist 解析片段与预期不一致');
+  source = source.replace(distNeedle, `  const dist = config.webRoot
+    ? path.resolve(config.webRoot)
+    : path.join(__dirname, 'dist');`);
+
+  const realRootNeedle = '  const distRoot = fs.realpathSync(dist);';
+  if (!source.includes(realRootNeedle)) fail('server.mjs 的 distRoot realpath 片段与预期不一致');
+  source = source.replace(realRootNeedle, `  let distRoot = dist;
+  try { distRoot = fs.realpathSync(dist); } catch { /* asar/受限路径直接使用原路径 */ }`);
+
+  const realFileNeedle = '        const real = fs.realpathSync(requested);';
+  if (!source.includes(realFileNeedle)) fail('server.mjs 的静态文件 realpath 片段与预期不一致');
+  source = source.replace(realFileNeedle, `        let real = requested;
+        try { real = fs.realpathSync(requested); } catch { /* 使用请求路径 */ }`);
+
+  const mainMarker = 'if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {';
+  const mainIndex = source.indexOf(mainMarker);
+  if (mainIndex < 0) fail('server.mjs 的 CLI 主入口片段与预期不一致');
+  source = source.slice(0, mainIndex).trimEnd() + '\n';
+
+  const urlImport = "import { fileURLToPath } from 'node:url';\n";
+  if (!source.includes(urlImport)) fail('server.mjs 的 fileURLToPath 导入与预期不一致');
+  source = source.replace(urlImport, '');
+  return source;
+}
+
+function patchPasswords(source) {
+  const needle = "import { argon2, createHash, randomBytes, timingSafeEqual } from 'node:crypto';";
+  if (!source.includes(needle)) fail('passwords.mjs 的 crypto 导入与预期不一致');
+  return source.replace(needle, `import * as __nodeCrypto from 'node:crypto';
+import { argon2idAsync as __nobleArgon2id } from '@noble/hashes/argon2';
+
+const { createHash, randomBytes, timingSafeEqual } = __nodeCrypto;
+const __nativeArgon2 = __nodeCrypto.argon2;
+
+function __deriveWithNoble(options, callback) {
+  __nobleArgon2id(options.message, options.nonce, {
+    t: options.passes,
+    m: options.memory,
+    p: options.parallelism,
+    dkLen: options.tagLength,
+  }).then((derived) => callback(null, Buffer.from(derived)), (error) => callback(error));
+}
+
+// Node 24 原生 crypto.argon2 优先；Electron 的 BoringSSL 会同步抛
+// ERR_CRYPTO_ARGON2_NOT_SUPPORTED，此时回退到纯 JS 实现，哈希格式保持不变。
+function argon2(algorithm, options, callback) {
+  if (algorithm !== 'argon2id') {
+    callback(new Error('仅支持 argon2id'));
+    return;
+  }
+  let settled = false;
+  const finish = (error, derived) => {
+    if (settled) return;
+    settled = true;
+    callback(error, derived);
+  };
+  if (typeof __nativeArgon2 === 'function') {
+    try {
+      __nativeArgon2(algorithm, options, (error, derived) => {
+        if (error && error.code === 'ERR_CRYPTO_ARGON2_NOT_SUPPORTED') {
+          __deriveWithNoble(options, finish);
+          return;
+        }
+        finish(error, derived);
+      });
+      return;
+    } catch (error) {
+      if (!error || error.code !== 'ERR_CRYPTO_ARGON2_NOT_SUPPORTED') {
+        finish(error);
+        return;
+      }
+    }
+  }
+  __deriveWithNoble(options, finish);
+}`);
+}
+
+const serverPlugin = {
+  name: 'neral-selfhosted-patches',
+  setup(buildApi) {
+    buildApi.onLoad({ filter: /selfhosted[\\/]server\.mjs$/ }, async (args) => ({
+      contents: patchServer(await fs.promises.readFile(args.path, 'utf8')),
+      loader: 'js',
+      resolveDir: path.dirname(args.path),
+    }));
+    buildApi.onLoad({ filter: /selfhosted[\\/]passwords\.mjs$/ }, async (args) => ({
+      contents: patchPasswords(await fs.promises.readFile(args.path, 'utf8')),
+      loader: 'js',
+      resolveDir: path.dirname(args.path),
+    }));
+  },
+};
+
+async function buildServer() {
+  if (!fs.existsSync(path.join(DIST_SRC, 'index.html'))) {
+    fail('缺少 harness/web/dist/index.html，请先在 harness/web 执行 npm.cmd run build');
+  }
+  if (!fs.existsSync(NOBLE_ARGON2)) {
+    fail('缺少本机缓存的 @noble/hashes；请确认 harness/web/desktop/node_modules 完整');
+  }
+  const entrySource = [
+    "// 由 desktop-collab/build-collab.mjs 生成。",
+    "export { createSelfHostedServer } from '../selfhosted/server.mjs';",
+    "export { loadConfig } from '../selfhosted/config.mjs';",
+    "export { bootstrapAdmin } from '../selfhosted/admin.mjs';",
+    '',
+  ].join('\n');
+  fs.writeFileSync(ENTRY, entrySource, 'utf8');
+  try {
+    await build({
+      entryPoints: [ENTRY],
+      outfile: SERVER_OUT,
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node24',
+      alias: { '@noble/hashes/argon2': NOBLE_ARGON2 },
+      plugins: [serverPlugin],
+      logLevel: 'info',
+      legalComments: 'inline',
+      banner: {
+        js: '/* Neral collaboration self-hosted server bundle. Includes @noble/hashes (MIT, (c) 2022 Paul Miller). */',
+      },
+    });
+  } finally {
+    fs.rmSync(ENTRY, { force: true });
+  }
+  const bundle = fs.readFileSync(SERVER_OUT, 'utf8');
+  if (bundle.includes('import.meta')) fail('server.cjs 仍包含 import.meta，说明补丁未完全生效');
+  if (!bundle.includes('ERR_CRYPTO_ARGON2_NOT_SUPPORTED') || !bundle.includes('argon2idAsync')) {
+    fail('server.cjs 未包含 Argon2 原生/纯 JS 双路径实现');
+  }
+  if (!bundle.includes('DatabaseSync')) fail('server.cjs 未包含 node:sqlite 存储实现');
+  console.log(`[collab] server.cjs ${(fs.statSync(SERVER_OUT).size / 1024).toFixed(1)} KiB`);
+}
+
+function copyAssets() {
+  fs.rmSync(DIST_OUT, { recursive: true, force: true });
+  fs.cpSync(DIST_SRC, DIST_OUT, { recursive: true });
+  fs.mkdirSync(path.join(collab, 'build'), { recursive: true });
+  fs.copyFileSync(path.join(desktop, 'build', 'icon.ico'), path.join(collab, 'build', 'icon.ico'));
+  console.log(`[collab] web assets ${(fs.statSync(path.join(DIST_OUT, 'index.html')).size)} B index, source ${DIST_SRC}`);
+}
+
+async function pack() {
+  const requireBuilder = requireDesktop('electron-builder');
+  const electronVersion = requireDesktop('electron/package.json').version;
+  const electronDist = path.join(desktop, 'node_modules', 'electron', 'dist');
+  if (!fs.existsSync(path.join(electronDist, 'electron.exe'))) {
+    fail('缺少本机 Electron 发行目录: ' + electronDist);
+  }
+  const pkg = JSON.parse(fs.readFileSync(path.join(collab, 'package.json'), 'utf8'));
+  const config = JSON.parse(JSON.stringify(pkg.build));
+  config.electronDist = electronDist;
+  config.electronVersion = electronVersion;
+  const separate = process.argv.includes('--workspace-release');
+  config.directories.output = path.join(collab, separate ? 'out-workspace-' + Date.now() : pkg.build.directories.output);
+  config.directories.buildResources = path.join(collab, pkg.build.directories.buildResources);
+  config.extraResources = (pkg.build.extraResources || []).map((item) => ({
+    ...item,
+    from: path.resolve(collab, item.from),
+  }));
+  config.npmRebuild = false;
+  config.buildDependenciesFromSource = false;
+  config.publish = null;
+  // 只清理本入口自己的输出目录；不接触 desktop/out、exe版本库或历史产物。
+  if (!separate) fs.rmSync(config.directories.output, { recursive: true, force: true });
+  console.log(`[collab] electron-builder ${requireDesktop('electron-builder/package.json').version}, electron ${electronVersion}`);
+  await requireBuilder.build({ projectDir: collab, config });
+  const exe = path.join(config.directories.output, 'Neral-Collaboration.exe');
+  if (!fs.existsSync(exe)) fail('打包结束但未找到 ' + exe);
+  const stat = fs.statSync(exe);
+  const sha256 = await new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    fs.createReadStream(exe)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')))
+      .on('error', reject);
+  });
+  console.log('[collab] ============================================');
+  console.log('[collab] EXE    : ' + exe);
+  console.log('[collab] SIZE   : ' + stat.size + ' bytes (' + (stat.size / 1024 / 1024).toFixed(1) + ' MiB)');
+  console.log('[collab] SHA256 : ' + sha256);
+  console.log('[collab] ============================================');
+}
+
+await buildServer();
+copyAssets();
+if (!process.argv.includes('--no-pack')) {
+  await pack();
+} else {
+  console.log('[collab] --no-pack：仅生成 server.cjs、dist、build/icon.ico');
+}

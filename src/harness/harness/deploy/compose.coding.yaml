@@ -1,0 +1,59 @@
+services:
+  harness-worker:
+    environment:
+      HARNESS_CODING_FILE: /etc/neral/coding.json
+      HARNESS_CODING_SOCKET: /var/lib/neral/coding-link/workspace.sock
+      HARNESS_CODING_HOST_TOKEN: ${HARNESS_CODING_HOST_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ${HARNESS_CODING_FILE_HOST:-./coding/worker.json}
+        target: /etc/neral/coding.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - neral_coding_link:/var/lib/neral/coding-link:ro
+    depends_on:
+      coding-host:
+        condition: service_healthy
+
+  coding-host:
+    image: ${NERAL_CODING_IMAGE:-neral-coding:h09-h10}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "2.0"
+    mem_limit: 1g
+    pids_limit: 96
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"]
+    command: ["node", "harness/src/coding/main.mjs"]
+    environment:
+      HARNESS_CODING_HOST_FILE: /etc/neral/coding-host.json
+      HARNESS_CODING_SOCKET: /var/lib/neral/coding-link/workspace.sock
+      HARNESS_CODING_HOST_TOKEN: ${HARNESS_CODING_HOST_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ${HARNESS_CODING_HOST_FILE_PATH:-./coding/host.json}
+        target: /etc/neral/coding-host.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HARNESS_CODING_REPOSITORY:?Select one approved local Git repository}
+        target: /opt/neral/source
+        read_only: true
+        bind:
+          create_host_path: false
+      - neral_coding_link:/var/lib/neral/coding-link
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "import {createCodingClient} from './harness/src/coding/client.mjs'; process.exitCode = (await createCodingClient(process.env.HARNESS_CODING_SOCKET, {authToken: process.env.HARNESS_CODING_HOST_TOKEN}).health()).ok ? 0 : 1;"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+volumes:
+  neral_coding_link: {}

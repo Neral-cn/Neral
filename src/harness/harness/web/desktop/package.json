@@ -1,0 +1,49 @@
+{
+  "name": "neral-desktop",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Neral",
+  "main": "main.cjs",
+  "scripts": {
+    "prepare": "node build-server.mjs",
+    "start": "node build-server.mjs && electron .",
+    "dist": "node build-server.mjs && electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "com.neral.desktop",
+    "productName": "Neral",
+    "artifactName": "Neral.exe",
+    "asar": true,
+    "compression": "normal",
+    "directories": {
+      "output": "out",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "server.cjs",
+      "dist/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Neral.exe"
+    }
+  }
+}

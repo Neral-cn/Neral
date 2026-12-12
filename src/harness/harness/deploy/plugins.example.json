@@ -1,0 +1,35 @@
+{
+  "mcp": [
+    {
+      "id": "issues",
+      "transport": "streamable_http",
+      "url": "https://issues.internal/mcp",
+      "zone": "internal",
+      "credential_ref": "file:///run/secrets/issues_mcp_token",
+      "tools": ["get_issue"],
+      "project_ids": ["REPLACE_WITH_PROJECT_ID"],
+      "agent_ids": ["REPLACE_WITH_AGENT_ID"]
+    },
+    {
+      "id": "filesystem",
+      "transport": "stdio",
+      "tools": ["list_directory"],
+      "stage_inputs": true,
+      "project_ids": ["REPLACE_WITH_PROJECT_ID"]
+    }
+  ],
+  "commands": [
+    {
+      "id": "verify",
+      "description": "Run the project's approved verification command in a temporary task workspace.",
+      "stage_inputs": true,
+      "project_ids": ["REPLACE_WITH_PROJECT_ID"]
+    }
+  ],
+  "skills": [
+    {
+      "path": "./skills/code-review",
+      "project_ids": ["REPLACE_WITH_PROJECT_ID"]
+    }
+  ]
+}

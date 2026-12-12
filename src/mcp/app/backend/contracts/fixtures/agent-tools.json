@@ -1,0 +1,26 @@
+{
+  "status": "Draft",
+  "purpose": "Local administrator connector contract test",
+  "operations": [
+    "create_project",
+    "get_project_context",
+    "add_member_slots",
+    "create_invite",
+    "set_member_preferences",
+    "apply_task_plan",
+    "get_project_progress"
+  ],
+  "create_project": {
+    "name": "联调专用项目",
+    "goal": "核对负责人 Agent 七项命令映射",
+    "identity": { "display_name": "测试负责人", "handle": "owner" }
+  },
+  "slot": { "display_name": "待加入编辑", "job_title": "编辑" },
+  "strengths": ["文档校对"],
+  "task": {
+    "title": "核对首份文档",
+    "acceptance": "版本与交付说明一致",
+    "assignment_reason": "根据成员提供的校对倾向分配",
+    "weight": 2
+  }
+}

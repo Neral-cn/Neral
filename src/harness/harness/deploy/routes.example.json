@@ -1,0 +1,66 @@
+[
+  {
+    "id": "intranet-chat-primary",
+    "zone": "internal",
+    "dialect": "intranet-chat",
+    "enabled": true,
+    "endpoint": "http://llm-gateway.internal:8080/v1/chat/completions",
+    "model": "REPLACE_WITH_APPROVED_INTRANET_MODEL_ID",
+    "credential_ref": "file:///run/secrets/intranet_llm_key",
+    "capabilities": {
+      "chat_completions": true,
+      "responses": false,
+      "tools": true,
+      "streaming": true,
+      "max_context_tokens": 65536
+    }
+  },
+  {
+    "id": "openai-responses",
+    "zone": "cloud",
+    "dialect": "openai-responses",
+    "enabled": false,
+    "endpoint": "https://api.openai.com/v1/responses",
+    "model": "REPLACE_WITH_APPROVED_OPENAI_MODEL_ID",
+    "allowed_classifications": ["public", "internal"],
+    "credential_ref": "file:///run/secrets/openai_api_key",
+    "capabilities": {
+      "chat_completions": false,
+      "responses": true,
+      "tools": true,
+      "streaming": true
+    }
+  },
+  {
+    "id": "anthropic-messages",
+    "zone": "cloud",
+    "dialect": "anthropic-messages",
+    "enabled": false,
+    "endpoint": "https://api.anthropic.com/v1/messages",
+    "model": "REPLACE_WITH_APPROVED_ANTHROPIC_MODEL_ID",
+    "allowed_classifications": ["public", "internal"],
+    "credential_ref": "file:///run/secrets/anthropic_api_key",
+    "capabilities": {
+      "chat_completions": false,
+      "responses": false,
+      "tools": true,
+      "streaming": true
+    }
+  },
+  {
+    "id": "google-gemini",
+    "zone": "cloud",
+    "dialect": "google-gemini",
+    "enabled": false,
+    "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "REPLACE_WITH_APPROVED_GEMINI_MODEL_ID",
+    "allowed_classifications": ["public", "internal"],
+    "credential_ref": "file:///run/secrets/google_gemini_api_key",
+    "capabilities": {
+      "chat_completions": false,
+      "responses": false,
+      "tools": true,
+      "streaming": true
+    }
+  }
+]

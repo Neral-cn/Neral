@@ -1,0 +1,8 @@
+**
+!harness/
+!harness/package.json
+!harness/package-lock.json
+!harness/src/
+!harness/src/**
+!harness/migrations/
+!harness/migrations/**

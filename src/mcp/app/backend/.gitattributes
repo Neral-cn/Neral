@@ -1,0 +1,3 @@
+# Preserve the original snapshot and its SHA-256 inventory on every platform.
+/demo/** -text
+/tests/fixtures/demo-baseline.json text eol=lf

@@ -1,0 +1,170 @@
+# From the release root: docker compose --env-file harness/deploy/.env -f harness/deploy/compose.yaml up -d
+name: neral
+
+x-harness: &harness
+  image: ${HARNESS_IMAGE:-neral-harness:h09-h10}
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  user: "10001:10001"
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=128m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment: &harness-environment
+    DATABASE_URL: ${DATABASE_URL:-}
+    DATABASE_URL_FILE: ${DATABASE_URL_FILE:-/run/secrets/database_url}
+    PROJECT_SERVICE_BASE_URL: ${PROJECT_SERVICE_BASE_URL:-https://project-service.internal}
+    HARNESS_SERVICE_TOKEN_FILE: ${HARNESS_SERVICE_TOKEN_FILE:-/run/secrets/project_service_token}
+    HARNESS_CHECKPOINT_KEY_FILE: ${HARNESS_CHECKPOINT_KEY_FILE:-/run/secrets/checkpoint_key}
+    HARNESS_PROJECT_GRANTS_FILE: ${HARNESS_PROJECT_GRANTS_FILE:-/run/secrets/project_grants.json}
+    HARNESS_API_IDENTITIES_FILE: ${HARNESS_API_IDENTITIES_FILE:-/run/secrets/api_identities.json}
+    HARNESS_DEFAULT_ROUTE_ID: ${HARNESS_DEFAULT_ROUTE_ID:-intranet-chat-primary}
+    HARNESS_ROUTES_FILE: ${HARNESS_ROUTES_FILE:-/etc/neral/routes.json}
+    HARNESS_DEFAULT_ROUTE_POLICY: "internal_only"
+    HARNESS_ALLOWED_INTERNAL_HOSTS: ${HARNESS_ALLOWED_INTERNAL_HOSTS:-llm-gateway.internal,project-service.internal}
+    HARNESS_MAX_TURNS: ${HARNESS_MAX_TURNS:-12}
+    HARNESS_CALL_TIMEOUT_MS: ${HARNESS_CALL_TIMEOUT_MS:-60000}
+    HARNESS_TOTAL_DEADLINE_MS: ${HARNESS_TOTAL_DEADLINE_MS:-600000}
+    HARNESS_WORKER_CONCURRENCY: ${HARNESS_WORKER_CONCURRENCY:-2}
+  volumes:
+    - &harness-routes
+      type: bind
+      source: ${HARNESS_ROUTES_HOST_FILE:-./routes.json}
+      target: ${HARNESS_ROUTES_FILE:-/etc/neral/routes.json}
+      read_only: true
+      bind:
+        create_host_path: false
+    - &harness-secrets
+      type: bind
+      source: ${HARNESS_SECRETS_DIR:-./secrets/harness}
+      target: /run/secrets
+      read_only: true
+      bind:
+        create_host_path: false
+    - neral_outputs:/var/lib/neral/outputs
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16.6-alpine}
+    pull_policy: never
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1g
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-neral_runs}
+      POSTGRES_USER: ${POSTGRES_USER:-neral_db_admin}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - neral_pg_data:/var/lib/postgresql/data
+      - type: bind
+        source: ${POSTGRES_PASSWORD_HOST_FILE:-./secrets/postgres_password}
+        target: /run/secrets/postgres_password
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      neral_internal: {}
+
+  api:
+    <<: *harness
+    command: ["node", "${HARNESS_API_ENTRYPOINT:-harness/src/api/main.mjs}"]
+    cpus: "1.0"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4320/readyz',{signal:AbortSignal.timeout(3000),redirect:'error'}).then(r=>{process.exitCode=r.status===200?0:1},()=>{process.exitCode=1})"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    ports:
+      - "${HARNESS_BIND_HOST:-127.0.0.1}:${HARNESS_PORT:-4320}:4320"
+    networks:
+      neral_internal: {}
+      neral_ingress: {}
+
+  harness-worker:
+    <<: *harness
+    command: ["node", "${HARNESS_WORKER_ENTRYPOINT:-harness/src/worker-main.mjs}"]
+    cpus: "2.0"
+    mem_limit: 1g
+    stop_grace_period: 11m
+    environment:
+      <<: *harness-environment
+      HARNESS_SANDBOX_SOCKET: /var/lib/neral/sandbox-link/tools.sock
+      HARNESS_SANDBOX_TOKEN: ${HARNESS_SANDBOX_TOKEN:-}
+    volumes:
+      - *harness-routes
+      - *harness-secrets
+      - neral_outputs:/var/lib/neral/outputs
+      - neral_sandbox_link:/var/lib/neral/sandbox-link:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agent-sandbox:
+        condition: service_healthy
+    healthcheck:
+      disable: true # The worker has no HTTP listener. Verify leases, heartbeats and queue progress.
+    networks:
+      neral_internal: {}
+    # For H09 lease/fence verification, run up -d --scale harness-worker=2 on the test stack.
+    # Use the runbook's inline override for the optional approved intranet_llm network.
+
+  agent-sandbox:
+    image: ${HARNESS_IMAGE:-neral-harness:h09-h10}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    pids_limit: 64
+    cpus: "1.0"
+    mem_limit: 384m
+    command: ["node", "harness/src/sandbox/main.mjs"]
+    environment:
+      HARNESS_SANDBOX_SOCKET: /var/lib/neral/sandbox-link/tools.sock
+      HARNESS_SANDBOX_TOKEN: ${HARNESS_SANDBOX_TOKEN:-}
+    volumes:
+      - neral_sandbox_link:/var/lib/neral/sandbox-link
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "import {createSocketToolSandbox} from './harness/src/sandbox/client.mjs'; process.exitCode = await createSocketToolSandbox(process.env.HARNESS_SANDBOX_SOCKET).ready() ? 0 : 1;"]
+      interval: 15s
+      timeout: 9s
+      retries: 4
+      start_period: 10s
+
+networks:
+  # A site override can attach only api and harness-worker to a pre-created intranet.
+  # In the override, add intranet_llm: {} to those services' networks and declare
+  # networks: {intranet_llm: {external: true, name: intranet_llm}}. See deploy.md.
+  neral_internal:
+    internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: ${NERAL_INTERNAL_BRIDGE:-br-neral-int}
+  neral_ingress:
+    # API ingress only. Install the host egress policy before startup.
+    enable_ipv6: false
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.name: ${NERAL_INGRESS_BRIDGE:-br-neral-api}
+
+volumes:
+  neral_pg_data:
+    name: ${NERAL_PG_VOLUME:-neral_pg_data}
+  neral_outputs:
+    name: ${NERAL_OUTPUTS_VOLUME:-neral_outputs}
+  neral_sandbox_link: {}

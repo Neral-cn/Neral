@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "project": {
+    "name": "Neral 联调样例",
+    "goal": "完成项目列表与服务接口",
+    "owner_display_name": "负责人甲",
+    "plan_summary": "先做界面草稿，再做项目服务。",
+    "operation_key": "shared-create-project-v1"
+  },
+  "member": {
+    "slotName": "小林",
+    "name": "林同学",
+    "alias": "UI-A",
+    "role": "界面设计",
+    "preference": "负责前端界面与交互"
+  },
+  "tasks": [
+    {
+      "task_key": "design",
+      "title": "交付项目列表界面草稿",
+      "completion_condition": "草稿能预览",
+      "reason": "成员擅长界面工作",
+      "points": 3,
+      "dependencies": []
+    },
+    {
+      "task_key": "service",
+      "title": "实现项目服务",
+      "completion_condition": "能读取项目列表",
+      "reason": "先确定界面所需字段",
+      "points": 1,
+      "dependencies": ["design"]
+    }
+  ],
+  "file": {
+    "name": "project-list.txt",
+    "category": "界面设计",
+    "content": "Neral shared workflow fixture - project list design v1\n",
+    "operationKey": "shared-file-design-v1"
+  },
+  "expected": {
+    "totalPoints": 4,
+    "pointsAfterDelivery": 3,
+    "percentAfterDelivery": 75,
+    "pointsAfterReopen": 0,
+    "versionAfterDelivery": 1
+  }
+}

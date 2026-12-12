@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f7f3ee" />
+    <title>项目 · 协作工作台</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header class="mast">
+      <button class="wordmark" data-act="projects">项目</button>
+      <nav aria-label="主导航">
+        <button data-act="docs">文档</button
+        ><button data-act="activity">动态</button
+        ><button data-act="log">更新日志</button
+        ><button class="login" id="account" data-act="account">登录</button>
+      </nav>
+    </header>
+    <main id="main"></main>
+    <dialog id="dialog">
+      <div class="dlg-head">
+        <h2 id="dlgtitle"></h2>
+        <button class="close" aria-label="关闭" data-act="close">×</button>
+      </div>
+      <div id="dlgbody"></div>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <noscript>请启用 JavaScript 以打开协作演示。</noscript>
+  </body>
+</html>

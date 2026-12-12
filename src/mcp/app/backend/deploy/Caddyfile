@@ -1,0 +1,17 @@
+{
+    auto_https disable_redirects
+    admin off
+}
+
+https://{$NERAL_SERVER_NAME}:8443 {
+    tls /certs/cert.pem /certs/key.pem
+    respond /api/control/* 404
+    reverse_proxy 127.0.0.1:4380
+}
+
+http://:8081 {
+    bind 127.0.0.1
+    reverse_proxy /api/health 127.0.0.1:4380 {
+        header_up Host 127.0.0.1:4380
+    }
+}

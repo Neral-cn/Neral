@@ -1,0 +1,52 @@
+{
+  "name": "neral-collaboration",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Neral 多人协作单文件版（内置正式自托管服务）",
+  "author": "Neral",
+  "main": "main.cjs",
+  "scripts": {
+    "build": "node build-collab.mjs --no-pack",
+    "dist": "node build-collab.mjs"
+  },
+  "build": {
+    "appId": "com.neral.collaboration",
+    "productName": "Neral Collaboration",
+    "artifactName": "Neral-Collaboration.exe",
+    "asar": true,
+    "compression": "normal",
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
+    "directories": {
+      "output": "out-collaboration",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "network-preload.cjs",
+      "network.cjs",
+      "setup.html",
+      "setup.css",
+      "setup.js",
+      "server.cjs",
+      "package.json",
+      "THIRD_PARTY_NOTICES.txt",
+      "dist/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico"
+    },
+    "portable": {
+      "artifactName": "Neral-Collaboration.exe"
+    }
+  }
+}

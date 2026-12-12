@@ -1,0 +1,55 @@
+{
+  "status": "Draft",
+  "revision": "draft-1",
+  "connection": {
+    "host_id": "host_fixture_1",
+    "timeout_ms": 5000
+  },
+  "request": {
+    "request_id": "request_fixture_1",
+    "project_id": "project_fixture_1",
+    "operation": "apply_task_plan",
+    "timeout_ms": 2500,
+    "idempotency_key": "op_fixture_plan_1",
+    "input": {
+      "plan_rev": 2,
+      "tasks": [
+        {
+          "task_id": "task_fixture_1",
+          "title": "整理文档"
+        }
+      ]
+    }
+  },
+  "timeout_recovery": {
+    "receipt_lookup_by": "idempotency_key",
+    "replay_request_id": "request_fixture_2",
+    "idempotency_key": "op_fixture_plan_1"
+  },
+  "states": [
+    {
+      "state": "direct"
+    },
+    {
+      "state": "relay"
+    },
+    {
+      "state": "reconnecting"
+    },
+    {
+      "state": "unreachable",
+      "reason": "relay_unavailable"
+    },
+    {
+      "state": "unreachable",
+      "reason": "host_offline"
+    }
+  ],
+  "session_revoked": {
+    "event_id": "event_fixture_1",
+    "host_id": "host_fixture_1",
+    "project_id": "project_fixture_1",
+    "session_id": "session_fixture_1",
+    "occurred_at": "2026-12-07T04:00:05Z"
+  }
+}
