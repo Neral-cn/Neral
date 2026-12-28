@@ -39,6 +39,13 @@ export function App() {
   useLanguage();
   const route = useRoute();
   const { profile, ready, token } = useSession();
+  // 本地服务下 /me 往往在首帧内完成，加载页会一闪而过；
+  // 至少展示 900ms，让官方标志旋转真正可见。
+  const [splash, setSplash] = useState(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSplash(false), 900);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [head, id, sub, leaf] = route.segments;
 
   useEffect(() => {
@@ -47,7 +54,7 @@ export function App() {
     document.title = 'Neral';
   }, [profile, head]);
 
-  if (!ready) return <div className="boot"><NeralLoader size="md" label="正在加载工作台" />正在加载…</div>;
+  if (!ready || splash) return <div className="boot"><NeralLoader size="lg" slow={false} className="boot-mark" label="正在加载工作台" /><span>正在加载…</span></div>;
   if (!profile || !token) {
     // 正式自托管模式下，邀请链接对未登录访客显示注册表单，而不是先跳登录。
     if (isSelfHosted && head === 'join') return <JoinPage />;

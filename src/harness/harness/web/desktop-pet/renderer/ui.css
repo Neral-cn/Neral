@@ -1,0 +1,520 @@
+/* Neral 娘桌宠演示：透明舞台、双形态光环、六芒星、控制条。
+   角色本体由 canvas 逐帧绘制，这里只负责界面层；不写平台级快捷键。 */
+
+@font-face {
+  font-family: "Source Han Serif SC";
+  src: url("../assets/SourceHanSerifSC-ExtraLight.otf") format("opentype");
+  font-weight: 250;
+  font-display: swap;
+}
+:root {
+  --pet-paper: #f8f5ef;
+  --pet-ink: #23221f;
+  --pet-line: #cbc7be;
+  --pet-faint: #e4e0d8;
+  --pet-solid-text: #faf7f1;
+  --pet-glass: rgba(248, 245, 239, 0.92);
+  --pet-radius: 6px;
+  --pet-font: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "Baskerville", "Times New Roman", serif;
+  --pet-sans: var(--pet-font);
+  --pet-dur: 200ms;
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--pet-ink);
+  font-family: var(--pet-font);
+  font-weight: 250;
+  user-select: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* ---------- 舞台与角色 ---------- */
+
+.pet-column {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 62px;
+}
+
+.pet-figure {
+  position: relative;
+  line-height: 0;
+  transition: transform 240ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+/* 六芒星展开时角色与菜单一起上移，给底部「看进度」留出窗口内的空间。 */
+#stage[data-menu="open"] .pet-figure {
+  transform: translateY(-78px);
+}
+
+.pet-body {
+  position: relative;
+  z-index: 6;
+  transform-origin: center bottom;
+  transition: transform 240ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  will-change: transform;
+  pointer-events: none;
+}
+
+#stage[data-menu="open"] .pet-body {
+  transform: scale(0.8);
+}
+
+#pet {
+  position: relative;
+  z-index: 2;
+  display: block;
+  image-rendering: pixelated;
+}
+
+/* ui.js 根据画布像素决定穿透；打开菜单后由扇区接收事件。 */
+.pet-hit { position:absolute; z-index:4; inset:0; width:100%; height:100%; cursor:pointer; pointer-events:auto; }
+#stage[data-menu=open] .pet-hit { cursor: pointer; width:50%; left:25%; height:80%; top:12%; }
+
+.pet-hit:focus-visible {
+  outline: none;
+}
+
+/* 人物周围不要半透明光晕、呼吸或圆形底。 */
+.pet-aura {
+  display: none !important;
+}
+
+.pet-ring {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: calc(var(--pet-h, 192px) * -0.035);
+  width: calc(var(--pet-h, 192px) * 1.25);
+  height: calc(var(--pet-h, 192px) * 1.25);
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+}
+
+#stage[data-mode="work"] .pet-ring {
+  opacity: 1;
+}
+
+.pet-ring svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* 官方 Neral 墨黑标志：直接使用 SVG 原始颜色，只做等比缩放，不重画。
+   286 画布内射线端点 84/143、圆头外缘 93/143；按可见外缘 118px 对齐 119px 进度弧。 */
+.pet-mark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--pet-h, 192px) * 1.25);
+  height: calc(var(--pet-h, 192px) * 1.25);
+  transform: translate(-50%, -50%);
+  background-image: url(../assets/neral-icon-ink.svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: calc(var(--pet-h, 192px) * 1.89) auto;
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+}
+
+#stage[data-mode="work"] .pet-mark {
+  opacity: 0.24;
+}
+
+.pet-ring-arc {
+  fill: none;
+  stroke: var(--pet-ink);
+  stroke-opacity: 0.35;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+  animation: pet-arc 9.2s linear infinite;
+}
+
+/* 完成态用墨色满环。 */
+#stage[data-state="done"] .pet-ring-arc {
+  animation: none;
+  stroke-dashoffset: 0;
+}
+
+/* ---------- 演示会话徽章 ---------- */
+
+.pet-badges {
+  position: absolute;
+  z-index: 3;
+  top: -39px;
+  padding: 4px 7px;
+  box-sizing: content-box;
+  border-radius: 12px;
+  background: var(--pet-paper);
+  border: 1px solid var(--pet-line);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 14px;
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity 240ms ease;
+  pointer-events: none;
+}
+
+#stage[data-mode="work"] .pet-badges {
+  opacity: 1;
+}
+
+/* 菜单展开时让位给顶部扇区，徽章先收起。 */
+#stage[data-menu="open"] .pet-badges {
+  opacity: 0;
+}
+
+.pet-badge {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pet-ink);
+}
+
+.pet-badge[data-state="running"] {
+  animation: pet-badge-pulse 1600ms ease-in-out infinite;
+}
+
+.pet-badge[data-state="interrupted"] {
+  border-radius: 4px;
+}
+
+.pet-badge[data-state="exited"] {
+  background: transparent;
+  border: 1.5px solid rgba(35, 34, 31, 0.78);
+}
+
+.pet-badge-more {
+  flex: none;
+  width: 22px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--pet-ink);
+  border-radius: 7px;
+  background: var(--pet-paper);
+  color: var(--pet-ink);
+  font-family: var(--pet-sans);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 12px;
+  text-align: center;
+}
+
+/* ---------- 六芒星菜单 ---------- */
+
+.pet-menu {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  bottom: 42%;
+  width: 0;
+  height: 0;
+  /* 轨道半径随角色高度缩放：192px 时 102px，230px 时约 122px。 */
+  --pet-r: calc(var(--pet-h, 192px) * 0.57);
+  pointer-events: none;
+}
+
+.pet-sector {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 44px;
+  height: 44px;
+  margin: -22px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--pet-line);
+  border-radius: 50%;
+  background: var(--pet-glass);
+  color: var(--pet-ink);
+  box-shadow: 0 6px 20px rgba(35, 34, 31, 0.12);
+  opacity: 0;
+  transform: rotate(var(--a)) translateY(-14px) rotate(calc(-1 * var(--a))) scale(0.5);
+  transition:
+    transform var(--pet-dur) cubic-bezier(0.2, 0.7, 0.3, 1),
+    opacity 160ms ease,
+    background 120ms ease;
+  transition-delay: calc(var(--i) * 24ms);
+  pointer-events: none;
+}
+
+#pet-menu[data-open="true"] .pet-sector {
+  opacity: 1;
+  transform: rotate(var(--a)) translateY(calc(-1 * var(--pet-r))) rotate(calc(-1 * var(--a))) scale(1);
+  pointer-events: auto;
+}
+
+.pet-sector:hover,
+.pet-sector:focus-visible {
+  background: var(--pet-faint);
+  outline: none;
+}
+
+.pet-sector svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pet-sector-label {
+  position: absolute;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--pet-glass);
+  color: rgba(35, 34, 31, 0.7);
+  font-family: var(--pet-sans);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.pet-sector:hover .pet-sector-label,
+.pet-sector:focus-visible .pet-sector-label {
+  opacity: 1;
+}
+
+[data-sector="new"] { --a: 0deg; --i: 0; }
+[data-sector="bind"] { --a: 60deg; --i: 1; }
+[data-sector="check"] { --a: 120deg; --i: 2; }
+[data-sector="progress"] { --a: 180deg; --i: 3; }
+[data-sector="pause"] { --a: 240deg; --i: 4; }
+[data-sector="mode"] { --a: 300deg; --i: 5; }
+
+/* 标签放在扇区外侧：上方扇区朝上，左右扇区朝外，底扇区朝右，避免被窗口裁切。 */
+[data-sector="new"] .pet-sector-label {
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+[data-sector="bind"] .pet-sector-label,
+[data-sector="check"] .pet-sector-label,
+[data-sector="progress"] .pet-sector-label {
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+[data-sector="pause"] .pet-sector-label,
+[data-sector="mode"] .pet-sector-label {
+  right: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+/* ---------- 控制条 ---------- */
+
+.pet-bar {
+  position: relative;
+  z-index: 10;
+  width: min(452px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border: 1px solid var(--pet-line);
+  border-radius: var(--pet-radius);
+  background:
+    radial-gradient(circle at 18% 18%, rgba(255, 255, 255, 0.55), transparent 45%),
+    radial-gradient(circle at 82% 82%, rgba(203, 199, 190, 0.22), transparent 50%),
+    linear-gradient(rgba(248,245,239,.8), rgba(248,245,239,.8)),
+    url("../assets/paper.png"),
+    rgba(248, 245, 239, 0.94);
+  color: var(--pet-ink);
+  box-shadow: 0 6px 20px rgba(35, 34, 31, 0.12);
+  font-variant-numeric: tabular-nums;
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.pet-bar[data-visible="false"] {
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+}
+
+.pet-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  flex-wrap: wrap;
+}
+
+.pet-bar-row + .pet-bar-row {
+  margin-top: 6px;
+}
+
+.pet-bar-label {
+  flex: none;
+  width: 30px;
+  color: #706d67;
+  font-size: 12px;
+}
+
+.pet-state,
+.pet-bar-btn,
+.pet-action {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--pet-ink);
+  font-size: 12px;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pet-state:hover,
+.pet-bar-btn:hover,
+.pet-action:hover {
+  background: var(--pet-faint);
+  color: var(--pet-ink);
+}
+
+.pet-action[aria-pressed="true"] {
+  border-color: var(--pet-ink);
+  background: var(--pet-faint);
+}
+
+.pet-state[aria-pressed="true"] {
+  border-color: var(--pet-ink);
+  background: var(--pet-ink);
+  color: var(--pet-solid-text);
+}
+
+.pet-mode {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--pet-line);
+  border-radius: 6px;
+  background: var(--pet-faint);
+}
+
+.pet-mode button {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 4px;
+  color: var(--pet-ink);
+  font-size: 12px;
+}
+
+.pet-mode button[aria-pressed="true"] {
+  background: var(--pet-ink);
+  color: var(--pet-solid-text);
+}
+
+.pet-exit {
+  border-color: var(--pet-ink);
+  color: var(--pet-ink);
+}
+
+.pet-exit:hover {
+  border-color: var(--pet-ink);
+  background: var(--pet-ink);
+  color: var(--pet-solid-text);
+}
+
+.pet-hint {
+  flex: 1 1 auto;
+  margin-top: 2px;
+  color: rgba(35, 34, 31, 0.55);
+  font-size: 12px;
+  line-height: 14px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ---------- 提示 ---------- */
+
+.pet-toast {
+  position: fixed;
+  z-index: 20;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 320px;
+  padding: 6px 12px;
+  border: 1px solid var(--pet-line);
+  border-radius: var(--pet-radius);
+  background: var(--pet-glass);
+  color: var(--pet-ink);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  box-shadow: 0 6px 20px rgba(35, 34, 31, 0.12);
+}
+
+/* ---------- 动效 ---------- */
+
+@keyframes pet-arc {
+  0% { stroke-dashoffset: 100; }
+  86.9565% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: 0; }
+}
+
+@keyframes pet-badge-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-ring-arc,
+  .pet-badge[data-state="running"] {
+    animation: none;
+  }
+  .pet-body,
+  .pet-figure,
+  .pet-sector,
+  .pet-bar {
+    transition-duration: 1ms;
+  }
+}
+
+/* 动作行：八个动作按钮压成单行（480 宽窗口）。 */
+.pet-bar-row { gap: 5px; }
+.pet-bar-row .pet-action { padding: 0 7px; }

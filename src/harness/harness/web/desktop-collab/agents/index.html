@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neral · 多智能体工作台</title>
+  <link rel="stylesheet" href="../dist/agents-base.css">
+  <link rel="stylesheet" href="./xterm.css">
+  <link rel="stylesheet" href="./ui.css">
+</head>
+<body class="ag-app is-empty">
+  <aside>
+    <header><img src="../dist/neral-horizontal-ink.svg" alt="Neral"></header>
+    <section id="empty">
+      <h1>多智能体工作台</h1>
+    </section>
+    <div class="ag-launch">
+      <button type="button" id="pick-repo" title="选择项目文件夹或 Git 仓库">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18.5v-13a1 1 0 0 1 1-1h6l2.5 3H21a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/></svg>
+        <span id="repo-label">选择本地文件夹</span>
+        <span aria-hidden="true" class="ag-change">更换</span>
+      </button>
+      <small id="folder-mode" hidden></small>
+      <select id="cli-select" aria-label="选择智能体"><option disabled>正在检测本机 CLI…</option></select>
+      <button type="button" class="solid" id="start-session" disabled>新终端</button>
+    </div>
+    <p id="empty-hint">选择普通文件夹或 Git 仓库，再选择要并行运行的智能体。</p>
+    <p id="folder-error" role="alert" hidden></p>
+    <div class="ag-section">会话<span id="ag-status" role="status">就绪</span></div>
+    <nav class="ag-tabs" id="session-tabs" role="tablist" aria-label="终端会话" aria-orientation="vertical"></nav>
+    <div class="ag-options">
+      <button type="button" id="layout-toggle" aria-pressed="false">分屏</button>
+      <button type="button" id="tone" aria-pressed="false">深色终端</button>
+    </div>
+  </aside>
+  <main class="ag-stage" id="stage" data-layout="single">
+    <section id="launcher" hidden>
+      <div>
+        <h1 id="folder-name"></h1>
+        <p id="folder-path"></p>
+        <p id="folder-info"></p>
+        <fieldset>
+          <legend>选择要启动的智能体</legend>
+          <div id="choices"></div>
+        </fieldset>
+        <button class="solid" id="launch-group" disabled>启动所选智能体</button>
+        <button id="back" hidden>返回已有会话</button>
+      </div>
+    </section>
+  </main>
+  <footer id="ag-git" role="status"></footer>
+  <div class="ag-toast" id="toast" role="status" hidden></div>
+  <script src="./bundle.js"></script>
+</body>
+</html>

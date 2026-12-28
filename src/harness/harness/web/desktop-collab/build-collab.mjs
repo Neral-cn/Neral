@@ -172,6 +172,9 @@ async function buildServer() {
 function copyAssets() {
   fs.rmSync(DIST_OUT, { recursive: true, force: true });
   fs.cpSync(DIST_SRC, DIST_OUT, { recursive: true });
+  // Electron loads the trusted terminal page over file://, so resolve the shared texture locally.
+  const baseCss = fs.readFileSync(path.join(web,'src/styles/base.css'),'utf8');
+  fs.writeFileSync(path.join(DIST_OUT,'agents-base.css'),baseCss.replaceAll('"/paper.png"','"./paper.png"'));
   fs.mkdirSync(path.join(collab, 'build'), { recursive: true });
   fs.copyFileSync(path.join(desktop, 'build', 'icon.ico'), path.join(collab, 'build', 'icon.ico'));
   console.log(`[collab] web assets ${(fs.statSync(path.join(DIST_OUT, 'index.html')).size)} B index, source ${DIST_SRC}`);
@@ -219,6 +222,22 @@ async function pack() {
   console.log('[collab] ============================================');
 }
 
+async function buildAgents() {
+  const agents = path.join(collab, 'agents');
+  for (const module of ['sessions','worktrees','cli']) {
+    requireDesktop(path.join(agents, module + '.cjs'));
+  }
+  await build({
+    entryPoints: [path.join(agents,'ui.js')], outfile: path.join(agents,'bundle.js'),
+    platform: 'browser', bundle: true, format: 'iife', target:'chrome130',
+  });
+  fs.copyFileSync(path.join(collab,'node_modules/@xterm/xterm/css/xterm.css'),path.join(agents,'xterm.css'));
+  const licenses = ['@xterm/xterm','@xterm/addon-fit','node-pty'].map(name =>
+    name + '\n' + fs.readFileSync(path.join(collab,'node_modules',name,'LICENSE'),'utf8'));
+  fs.writeFileSync(path.join(agents,'LICENSES.txt'), licenses.join('\n\n'));
+}
+
+await buildAgents();
 await buildServer();
 copyAssets();
 if (!process.argv.includes('--no-pack')) {
