@@ -7,6 +7,8 @@
   "main": "main.cjs",
   "scripts": {
     "build": "node build-collab.mjs --no-pack",
+    "agents": "node ../desktop/node_modules/electron/cli.js . --agents",
+    "test:agents": "node --test agents/*.test.cjs",
     "dist": "node build-collab.mjs"
   },
   "build": {
@@ -14,6 +16,7 @@
     "productName": "Neral Collaboration",
     "artifactName": "Neral-Collaboration.exe",
     "asar": true,
+    "asarUnpack": ["node_modules/node-pty/**/*"],
     "compression": "normal",
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
@@ -23,6 +26,13 @@
     },
     "files": [
       "main.cjs",
+      "agents/*.cjs",
+      "!agents/*.test.cjs",
+      "!agents/*.smoke.cjs",
+      "agents/index.html",
+      "agents/LICENSES.txt",
+      "agents/*.css",
+      "agents/bundle.js",
       "preload.cjs",
       "network-preload.cjs",
       "network.cjs",
@@ -48,5 +58,10 @@
     "portable": {
       "artifactName": "Neral-Collaboration.exe"
     }
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0"
   }
 }

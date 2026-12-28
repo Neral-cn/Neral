@@ -16,12 +16,14 @@ body.neral :is(.statline, .meta, .hint, .pill, .file-meta, .activity-time) { fon
 .boot {
   display: grid;
   place-content: center;
-  gap: 12px;
+  justify-items: center;
+  gap: 18px;
   min-height: 100svh;
   color: var(--muted);
   font-size: 15px;
   text-align: center;
 }
+.boot .boot-mark { --nl-size: 96px; }
 a.outline, a.quiet, a.solid, a.taskBtn, a.projectlink, a.wb-project-link, a.wb-task-link, a.back, .wb-nav a, .mast a { text-decoration: none; }
 .link {
   padding: 0;
@@ -64,8 +66,8 @@ a.outline, a.quiet, a.solid, a.taskBtn, a.projectlink, a.wb-project-link, a.wb-t
 
 /* ---------- 工作台左栏：视图切换与目录补充 ---------- */
 .wb-nav { flex: none; display: grid; gap: 1px; padding: 6px 8px; border-bottom: 1px solid var(--wb-border); }
-.wb-nav a { padding: 4px 8px; border-radius: 4px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-.wb-nav a:hover { background: #29272008; color: var(--ink); }
+.wb-nav :is(a, button) { padding: 4px 8px; min-height: 29px; border-radius: 4px; font-size: 14px; line-height: 1.5; color: var(--muted); text-align: left; }
+.wb-nav :is(a, button):hover { background: #29272008; color: var(--ink); }
 .wb-nav a.on { background: #e9e6df; color: var(--ink); box-shadow: inset 2px 0 var(--wb-dark); }
 .wb-tree-row small { margin-left: auto; color: var(--muted); font-size: 11px; }
 .wb-tree-leaf .wb-attach {
@@ -196,7 +198,6 @@ a.outline, a.quiet, a.solid, a.taskBtn, a.projectlink, a.wb-project-link, a.wb-t
 }
 .wb-tools { padding: 7px 9px 0; }
 .wb-nav { padding: 6px 8px; }
-.wb-nav a { padding: 4px 8px; min-height: 29px; }
 .wb-directory-panel, .wb-directory-content { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .wb-directory-toggle { display: none; }
 .wb-directory-panel .wb-dir { flex: 1; min-height: 0; }
@@ -254,7 +255,8 @@ a.outline, a.quiet, a.solid, a.taskBtn, a.projectlink, a.wb-project-link, a.wb-t
   .wb-rail .wb-meter b { width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; }
   .wb-rail .wb-project-title { grid-column: 1; grid-row: 2; border: 0; padding: 4px 16px 10px; }
   .wb-rail .wb-nav { grid-column: 1 / -1; grid-template-columns: repeat(6, minmax(0, 1fr)); border-block: 1px solid var(--line); padding: 5px 8px; }
-  .wb-rail .wb-nav a { padding: 7px 2px; text-align: center; }
+  .wb-rail .wb-nav:has(button) { display:flex; overflow-x:auto; gap:12px; white-space:nowrap; }
+  .wb-rail .wb-nav :is(a, button) { padding: 7px 2px; text-align: center; }
   .wb-rail .wb-nav a.on { box-shadow: inset 0 -1px var(--wb-dark); }
   .wb-directory-panel { grid-column: 1 / -1; }
   .wb-directory-toggle { display: block; align-self: stretch; padding: 7px 16px; font-size: 13px; text-align: left; }

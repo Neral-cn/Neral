@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neral Pet</title>
+  <link rel="stylesheet" href="./renderer/ui.css">
+</head>
+<body>
+  <div id="stage" data-mode="daily" data-state="idle" data-menu="closed">
+    <div class="pet-column">
+      <div class="pet-bar" id="pet-bar" data-visible="false" inert data-pet-hit>
+        <div class="pet-bar-row">
+          <span class="pet-bar-label">状态</span>
+          <button type="button" class="pet-state" data-state="listen">在听</button>
+          <button type="button" class="pet-state" data-state="think">思考</button>
+          <button type="button" class="pet-state" data-state="speak">说话</button>
+          <button type="button" class="pet-state" data-state="wait">等待</button>
+          <button type="button" class="pet-state" data-state="blocked">阻塞</button>
+          <button type="button" class="pet-state" data-state="done">完成</button>
+        </div>
+        <div class="pet-bar-row">
+          <span class="pet-bar-label">形态</span>
+          <span class="pet-mode">
+            <button type="button" data-mode="daily" aria-pressed="true">日常</button>
+            <button type="button" data-mode="work" aria-pressed="false">工作</button>
+          </span>
+          <button type="button" class="pet-bar-btn" id="pet-menu-toggle" aria-pressed="false">六芒星</button>
+          <button type="button" class="pet-bar-btn pet-exit" id="pet-exit">退出</button>
+          <span class="pet-hint">拖动移位 · ? 显隐 · M 菜单</span>
+        </div>
+        <div class="pet-bar-row">
+          <span class="pet-bar-label">动作</span>
+          <button type="button" class="pet-action" data-emote="wave" title="挥手">挥手</button>
+          <button type="button" class="pet-action" data-emote="look" title="张望">张望</button>
+          <button type="button" class="pet-action" data-emote="doze" title="打盹">打盹</button>
+          <button type="button" class="pet-action" data-emote="sigh" title="叹气">叹气</button>
+          <button type="button" class="pet-action" data-emote="notice" title="点击反应">点击</button>
+          <button type="button" class="pet-action" data-emote="hold" title="举牌">举牌</button>
+        </div>
+      </div>
+      <div class="pet-figure" id="pet-figure">
+        <div class="pet-ring" aria-hidden="true">
+          <div class="pet-mark"></div>
+          <svg viewBox="0 0 240 240" focusable="false">
+            <circle class="pet-ring-arc" cx="120" cy="120" r="119" pathLength="100"></circle>
+          </svg>
+        </div>
+        <div class="pet-body" id="pet-body">
+          <div class="pet-aura" aria-hidden="true"></div>
+          <canvas id="pet" data-pet-hit></canvas>
+          <div class="pet-badges" id="pet-badges" aria-hidden="true"></div>
+          <button type="button" class="pet-hit" id="pet-hit" aria-label="与 Neral 娘互动"></button>
+        </div>
+        <div class="pet-menu" id="pet-menu" data-open="false" role="menu" aria-label="快捷任务">
+          <button type="button" class="pet-sector" data-sector="new" data-pet-hit role="menuitem" aria-label="新建会话">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M12 8v8M8 12h8"></path></svg>
+            <span class="pet-sector-label">新建会话</span>
+          </button>
+          <button type="button" class="pet-sector" data-sector="bind" data-pet-hit role="menuitem" aria-label="绑定任务">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3.3-3.3a4 4 0 1 0-5.7-5.7L12 6.3"></path><path d="M14 10a4 4 0 0 0-5.7 0L5 13.3a4 4 0 1 0 5.7 5.7L12 17.7"></path></svg>
+            <span class="pet-sector-label">绑定任务</span>
+          </button>
+          <button type="button" class="pet-sector" data-sector="check" data-pet-hit role="menuitem" aria-label="跑检查">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="m8.5 12 2.4 2.4 4.6-4.8"></path></svg>
+            <span class="pet-sector-label">跑检查</span>
+          </button>
+          <button type="button" class="pet-sector" data-sector="progress" data-pet-hit role="menuitem" aria-label="看进度">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18v-7M12 18V6M19 18v-4"></path></svg>
+            <span class="pet-sector-label">看进度</span>
+          </button>
+          <button type="button" class="pet-sector" data-sector="pause" data-pet-hit role="menuitem" aria-label="暂停全部">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12M15 6v12"></path></svg>
+            <span class="pet-sector-label">暂停全部</span>
+          </button>
+          <button type="button" class="pet-sector" data-sector="mode" data-pet-hit role="menuitem" aria-label="日常/工作">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10M7 16h10"></path><path d="m9 6-3 2 3 2M15 14l3 2-3 2"></path></svg>
+            <span class="pet-sector-label">日常/工作</span>
+          </button>
+        </div>
+        <div class="pet-toast" id="pet-toast" role="status" hidden></div>
+      </div>
+    </div>
+  </div>
+  <script src="./bundle.js"></script>
+</body>
+</html>

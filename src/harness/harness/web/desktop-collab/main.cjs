@@ -98,6 +98,22 @@ let setupWin = null;
 let setupBusy = false;
 let setupCompleted = false;
 let stopping = false;
+let localAgents;
+function openAgents() {
+  if (silent || stopping) return;
+  localAgents ??= require('./agents/window.cjs').createWorkbench(path.join(dataDir,'agents'), iconPath());
+  localAgents.show();
+}
+
+function installAgentsShortcut(window) {
+  window.setMenu(null);
+  window.webContents.on('before-input-event', (event, key) => {
+    if (key.type !== 'keyDown' || key.isAutoRepeat || key.alt || !key.shift ||
+        !(key.control || key.meta) || key.code !== 'KeyJ') return;
+    event.preventDefault();
+    openAgents();
+  });
+}
 let workbenchFallbackTried = false;
 
 function iconPath() {
@@ -202,6 +218,7 @@ function writeReadyFile(extra = {}) {
 
 async function shutdown(exitCode = 0) {
   stopping = true;
+  if (localAgents) await localAgents.dispose().catch(err => console.error('[agents]',err.message));
   if (appServer) {
     try {
       await appServer.stop();
@@ -303,6 +320,17 @@ ipcMain.handle('neral:network', async (event, action) => {
   return network.request(action);
 });
 
+ipcMain.handle('neral:open-agents', (event) => {
+  const contents = win?.webContents;
+  if (!contents || stopping || silent || event.sender !== contents ||
+      !event.senderFrame || event.senderFrame !== contents.mainFrame) return false;
+  const page = new URL(event.senderFrame.url);
+  if (![localUrl, workbenchUrl()].some(url => new URL(url).origin === page.origin) ||
+      !/^#\/p\/[^/]+/.test(page.hash)) return false;
+  openAgents();
+  return true;
+});
+
 async function openWorkbench() {
   if (silent) return;
   if (win) {
@@ -329,11 +357,13 @@ async function openWorkbench() {
     backgroundColor: '#f7f3ee',
     icon: iconPath(),
     webPreferences: {
-      ...(network ? {preload:path.join(__dirname,'network-preload.cjs')} : {}),
+      preload: path.join(__dirname,'network-preload.cjs'),
+      additionalArguments: network ? ['--neral-managed-network'] : [],
       contextIsolation: true, sandbox: true, nodeIntegration: false,
     },
   });
   Menu.setApplicationMenu(null);
+  installAgentsShortcut(win);
   installWindowSecurity(win.webContents, targetOrigin);
   win.once('ready-to-show', () => {
     if (!silent) win.show();
@@ -392,7 +422,7 @@ async function openSetup() {
       devTools: !app.isPackaged,
     },
   });
-  setupWin.setMenu(null);
+  installAgentsShortcut(setupWin);
   setupWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   setupWin.webContents.on('will-navigate', (event) => event.preventDefault());
   setupWin.once('ready-to-show', () => {
@@ -518,14 +548,16 @@ if (cli.bootstrapOnly) {
   if (!locked) {
     app.quit();
   } else {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, argv) => {
+      if (argv.includes('--agents') && app.isReady()) return openAgents();
+      if (!win && !setupWin && localAgents && !appServer) return openAgents();
       const target = win || setupWin;
       if (target) {
         if (target.isMinimized()) target.restore();
         target.focus();
       }
     });
-    app.whenReady().then(boot).catch((error) => fatal(error));
+    app.whenReady().then(() => process.argv.includes('--agents') && !silent ? openAgents() : boot()).catch((error) => fatal(error));
   }
 }
 
@@ -534,7 +566,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', (event) => {
-  if (stopping || !appServer) return;
+  if (stopping || (!appServer && !localAgents)) return;
   event.preventDefault();
   shutdown(0);
 });

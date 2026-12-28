@@ -1,0 +1,21 @@
+# 构建产物：bundle.js 与 build/ 下的图标、预览、日志都由 build.mjs、tools/ink-frames.mjs 生成
+/bundle.js
+/build/
+/out-pet/
+
+# 依赖：Electron、esbuild、electron-builder 复用 ../desktop，不在本目录安装
+node_modules/
+
+# 临时文件、日志与系统缓存
+*.log
+*.tmp
+*.bak
+.esbuild/
+.electron-builder/
+.DS_Store
+Thumbs.db
+
+# 过时美术素材：不随仓库发布，原件仅保留在本地
+/assets/pet/build_frames.py
+/assets/pet/turnaround.png
+/assets/pet/visual-spec.md

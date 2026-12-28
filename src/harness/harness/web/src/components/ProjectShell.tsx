@@ -26,8 +26,13 @@ interface TechValue { open: boolean; toggle: () => void; close: () => void }
 const TechContext = createContext<TechValue>({ open: false, toggle: () => {}, close: () => {} });
 export const useTech = () => useContext(TechContext);
 
+declare global {
+  interface Window { neralDesktop?: { openAgents: () => Promise<boolean> } }
+}
+
 const TABS = [
   ['overview', '工作台', ''],
+  ['agents', '多智能体工作台', null],
   ['tasks', '任务', '/tasks'],
   ['plan', '计划树', '/plan'],
   ['files', '文件', '/files'],
@@ -68,6 +73,13 @@ function drawRing(canvas: HTMLCanvasElement | null, percent: number) {
 export function ProjectShell({ projectId, tab, children }: { projectId: string; tab: string; children: ReactNode }) {
   const { data, loading, error, refresh } = useProject();
   const { logout } = useSession();
+  const toast = useToast();
+  async function openAgents() {
+    try {
+      if (await window.neralDesktop?.openAgents()) return;
+    } catch { /* The desktop host may already be closing. */ }
+    toast(tr('无法打开多智能体工作台，请重试或使用 Ctrl + Shift + J。', 'Could not open the agent workspace. Retry or press Ctrl + Shift + J.'));
+  }
   const [attached, setAttached] = useState<string[]>([]);
   const [entering, setEntering] = useState(true);
   const [techOpen, setTechOpen] = useState(false);
@@ -145,7 +157,12 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
             <ProgressGauge techOpen={techOpen} onToggleTech={tech.toggle} />
             <h1 className="wb-project-title" title={data.project.goal}>{data.project.name}</h1>
             <nav className="wb-nav" aria-label="项目视图">
-              {TABS.map(([key, label, suffix]) => (
+              {TABS.map(([key, label, suffix]) => key === 'agents' ? (
+                window.neralDesktop && <button type="button" key={key} onClick={openAgents}
+                  title={tr('在新窗口打开 · Ctrl + Shift + J', 'Open in a new window · Ctrl + Shift + J')}>
+                  {tr(label, 'Agent workspace')}
+                </button>
+              ) : (
                 <Link key={key} to={base + suffix} className={tab === key ? 'on' : undefined} aria-current={tab === key ? 'page' : undefined}>{tr(label, {overview:'Workspace',tasks:'Tasks',plan:'Plan',files:'Files',team:'Team',events:'Activity'}[key])}</Link>
               ))}
             </nav>

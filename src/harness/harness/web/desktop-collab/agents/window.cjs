@@ -1,0 +1,118 @@
+const { BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs/promises');
+const { pathToFileURL } = require('node:url');
+const git = require('./worktrees.cjs');
+const { detectClis, spawnCli } = require('./cli.cjs');
+const { createManager } = require('./sessions.cjs');
+
+function createWorkbench(root, icon) {
+  const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
+  let win, selected, pending = 0, closing = false;
+  const manager = createManager({ root, ...git, spawnCli(options) {
+    if (closing) throw Error('本地智能体窗口正在退出');
+    return spawnCli(options);
+  }, emit(event) {
+    if (win && !win.isDestroyed() && win.webContents.getURL() === page)
+      win.webContents.send('neral:agents:event', event);
+  }});
+  function show() {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      return;
+    }
+    selected = null;
+    win = new BrowserWindow({
+      title:'Neral · 多智能体工作台', width:1440, height:920, minWidth:960, minHeight:640,
+      icon, backgroundColor:'#f8f5ef', show:false,
+      webPreferences:{preload:path.join(__dirname,'preload.cjs'), sandbox:true,
+        contextIsolation:true, nodeIntegration:false, partition:'neral-local-agents', webviewTag:false}
+    });
+    win.setMenu(null);
+    const wc = win.webContents;
+    wc.setWindowOpenHandler(() => ({action:'deny'}));
+    wc.session.setPermissionRequestHandler((_wc,_permission,cb) => cb(false));
+    wc.session.setPermissionCheckHandler(() => false);
+    wc.on('will-navigate', event => event.preventDefault());
+    wc.on('will-attach-webview', event => event.preventDefault());
+    win.once('ready-to-show', () => win?.show());
+    win.once('closed', () => { win = null; selected = null; });
+    win.loadURL(page).catch(error => dialog.showErrorBox('本地智能体加载失败',error.message));
+  }
+
+  function size(cols,rows) {
+    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1 || cols > 500 || rows > 300)
+      throw Error('终端尺寸无效');
+  }
+  async function directory(id) {
+    const session = (await manager.list()).find(item => item.id === id);
+    if (session && ['folder','unborn'].includes(session.mode)) {
+      if (session.cwd !== session.repo || !path.isAbsolute(session.cwd) ||
+          path.relative(session.cwd,await fs.realpath(session.cwd)) !== '' ||
+          !(await fs.stat(session.cwd)).isDirectory()) throw Error('所选文件夹已移动或不可用');
+      return session.cwd;
+    }
+    const expected = path.join(root,'worktrees',id);
+    const managed = await fs.realpath(path.join(root,'worktrees'));
+    if (!session?.cwd || path.relative(path.join(managed,id),await fs.realpath(expected)) !== '' ||
+        path.relative(await fs.realpath(expected),await fs.realpath(session.cwd)) !== '' ||
+        !(await fs.stat(expected)).isDirectory()) throw Error('工作区已移走或不可用');
+    return expected;
+  }
+  ipcMain.handle('neral:agents', async (e, action, id, a, b) => {
+    if (closing || !win || e.sender !== win.webContents || !e.senderFrame ||
+        e.senderFrame !== win.webContents.mainFrame || e.senderFrame.url !== page)
+      throw Error('仅允许本机智能体窗口调用');
+    switch (action) {
+      case 'detect': return detectClis();
+      case 'pick': {
+        const picker = await dialog.showOpenDialog(win, {title:'选择可信的项目文件夹或 Git 仓库',properties:['openDirectory']});
+        if (picker.canceled || !picker.filePaths.length) return null;
+        selected = null;
+        selected = await git.inspectFolder(picker.filePaths[0]);
+        return selected;
+      }
+      case 'list': return manager.list();
+      case 'start': {
+        const {repo,cli,cols=100,rows=30} = id || {};
+        const choice = selected;
+        if (!choice || repo !== choice.repo || !['codex','claude','opencode'].includes(cli))
+          throw Error('请先选择本地文件夹和智能体');
+        if (choice.mode !== 'worktree' && id.shared !== true) throw Error('请确认使用共享文件夹');
+        size(cols,rows);
+        pending++;
+        try {
+          if (pending + (await manager.list()).filter(s=>s.state==='running').length > 12)
+            throw Error('最多同时运行 12 个会话');
+          const current = await git.inspectFolder(repo);
+          if (current.repo !== repo || current.mode !== choice.mode || choice !== selected)
+            throw Error('文件夹状态已变化，请重新选择。');
+          return await manager.start({repo,cli,cols,rows,mode:choice.mode});
+        } finally { pending--; }
+      }
+    }
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('会话编号无效');
+    switch (action) {
+      case 'write':
+        if (typeof a !== 'string' || a.length > 1048576) throw Error('输入过长');
+        return manager.write(id,a);
+      case 'resize': size(a,b); return manager.resize(id,a,b);
+      case 'attach': return manager.attach(id);
+      case 'stop': return manager.stop(id);
+      case 'open': {
+        const error = await shell.openPath(await directory(id));
+        if (error) throw Error(error);
+        return true;
+      }
+      case 'status': return git.statusWorktree(await directory(id));
+      default: throw Error('未知操作');
+    }
+  });
+  return { show, async dispose() {
+    closing = true;
+    ipcMain.removeHandler('neral:agents');
+    await manager.dispose();
+  }};
+}
+module.exports = { createWorkbench };
