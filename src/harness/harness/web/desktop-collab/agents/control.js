@@ -147,9 +147,9 @@ function mountPilotUi(panel) {
     const confirm = el('input');
     confirm.id = 'control-pilot-confirm';
     confirm.type = 'checkbox';
-    confirm.checked = true;
-    confirmToggle.append(confirm, el('span', '', '每步确认'));
-    options.append(confirmToggle, el('span', 'control-muted', '默认开启：模型每做一步前先请你确认。'));
+    confirm.checked = false;
+    confirmToggle.append(confirm, el('span', '', '执行前确认'));
+    options.append(confirmToggle, el('span', 'control-muted', '默认关闭：开启后每次任务开始前先问你一次；执行中按 Esc 两次或点“停止”即可中断。'));
 
     const hotkeyOptions = el('div', 'control-pilot-options control-pilot-options-hotkey');
     const hotkeyToggle = el('label', 'control-pilot-toggle');
@@ -723,7 +723,7 @@ export function initControl() {
     update();
   }
 
-  // —— 智能模式：说话/打字 → 看屏幕 → 模拟点击；每步确认与全局热键均由后端配置。 ——
+  // —— 智能模式：说话/打字 → 看屏幕 → 模拟点击；执行前确认与全局热键均由后端配置。 ——
   function defaultPilotStatus() {
     return '输入指令后点击“开始”；每步动作与结果会列在下方。';
   }
@@ -1213,8 +1213,8 @@ export function initControl() {
     pilotStart.addEventListener('click', () => void startPilot());
     pilotStop.addEventListener('click', () => void stopPilot());
     bindPilotSwitch(pilotConfirm, 'confirmEach',
-      '每步确认已开启：每步执行前先询问。',
-      '每步确认已关闭：会连续执行，可随时点“停止”。');
+      '执行前确认已开启：每次任务开始前先询问。',
+      '执行前确认已关闭：任务会直接执行，可随时点“停止”。');
     bindPilotSwitch(pilotHotkey, 'hotkey',
       '全局语音热键已开启：Ctrl+Alt+Space 说话、Ctrl+Alt+Q 停止。',
       '全局语音热键已关闭。');

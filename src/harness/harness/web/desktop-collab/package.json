@@ -29,6 +29,7 @@
       "agents/*.cjs",
       "!agents/*.test.cjs",
       "!agents/*.smoke.cjs",
+      "!agents/pilot-e2e.cjs",
       "agents/index.html",
       "agents/control.js",
       "agents/pet/index.html",

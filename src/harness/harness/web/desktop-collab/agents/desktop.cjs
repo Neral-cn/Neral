@@ -152,25 +152,26 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
 
   // 控件必须仍存在，且 key/name/role 与预览时一致、动作仍被支持。
   let lastControl = null;
+  // 返回 null 表示控件仍可信；否则返回一句原因（调用方拼进「控件已变化」）。
   async function verifyControl(id, step) {
     lastControl = null;
     const inspected = await call({ op: 'inspect', id });
     const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
     const control = controls.find((item) => item.key === step.key);
-    if (!control) return false;
-    if (control.name !== step.name) return false;
-    if ((control.role ?? null) !== (step.role ?? null)) return false;
+    if (!control) return `控件不存在（key ${step.key}，当前 ${controls.length} 个控件）`;
+    if (control.name !== step.name) return `名称已变（${step.name} → ${control.name}）`;
+    if ((control.role ?? null) !== (step.role ?? null)) return '角色已变';
     const actions = Array.isArray(control.actions) ? control.actions : [];
     // 空动作表表示执行器未声明限制，按可用处理。
-    if (actions.length > 0 && !actions.includes(step.action)) return false;
+    if (actions.length > 0 && !actions.includes(step.action)) return '不再支持该动作';
     // 带方向的勾选：当前必须仍处于「需要翻转」的那一侧。
     // 若已经被改成目标态，说明界面在预览之后变过，不能再翻一次。
     if (step.expectedChecked != null) {
-      if (typeof control.checked !== 'boolean') return false;
-      if (control.checked === step.expectedChecked) return false;
+      if (typeof control.checked !== 'boolean') return '读不到勾选状态';
+      if (control.checked === step.expectedChecked) return '勾选状态已变化';
     }
     lastControl = control;
-    return true;
+    return null;
   }
 
   function normalizeSteps(id, controls, req) {
@@ -319,7 +320,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
           const live = await call({ op: 'inspect', id: request.id });
           if (!alive(gen)) return fail('已停止');
           const control = (Array.isArray(live.controls) ? live.controls : []).find((item) => item.key === step.key);
-          if (!control || control.name !== step.name) return fail('控件已变化，已停止');
+          if (!control) return fail(`控件已变化，已停止：控件不存在（key ${step.key}）`);
+          if (control.name !== step.name) return fail('控件已变化，已停止：名称已变');
           if (typeof control.checked === 'boolean' && control.checked === step.expectedChecked) {
             skipped.push(step);
             continue;
@@ -333,7 +335,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
         // 复核调用本身是异步的，返回后必须再看一眼是否已被 stop。
         if (!alive(gen)) return fail('已停止');
 
-        if (!await verifyControl(request.id, step)) return fail('控件已变化，已停止');
+        const changed = await verifyControl(request.id, step);
+        if (changed) return fail('控件已变化，已停止：' + changed);
         // inspect 之后、写入之前再判一次：这一步是 stop 与写入之间唯一的缝。
         if (!alive(gen)) return fail('已停止');
         if (now() >= request.expires) return fail('授权已过期，已停止');

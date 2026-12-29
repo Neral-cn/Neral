@@ -28,21 +28,22 @@ aside > header > img { min-width: 0; }
 }
 
 #control-toggle.control-entry {
-  padding: 4px 9px;
-  border: 1px solid var(--control-ink);
-  border-radius: 5px;
-  background: var(--control-ink);
-  color: #faf7f1;
-  font-size: 14px;
-  line-height: 1.4;
-  white-space: nowrap;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   cursor: pointer;
 }
 
-#control-toggle.control-entry:hover {
-  background: #414039;
-  border-color: #414039;
-}
+#control-toggle.control-entry svg { display: block; width: 28px; height: 28px; }
+
+#control-toggle.control-entry:hover { background: #2927200b; border-color: transparent; }
+
+#control-toggle.control-entry[aria-expanded="true"] { background: #e9e6df; }
 
 #control-toggle.control-entry:focus-visible,
 #control-stop:focus-visible {

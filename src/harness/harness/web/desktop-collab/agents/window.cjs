@@ -93,7 +93,7 @@ function createWorkbench(root, icon) {
   const companion = companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null;
 
   // —— 智能操作（Freefall 客户端翻译版）：截屏 → 模型 → 模拟点击 ——
-  let pilotConfirmEach = true; // 每步确认，默认开
+  let pilotConfirmEach = false; // 执行前确认（每次任务开始时问一次），默认关
   let pilot = null;
   let hotkey = null;
   let talking = false;

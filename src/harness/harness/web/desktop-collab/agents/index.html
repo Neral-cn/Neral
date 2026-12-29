@@ -17,7 +17,25 @@
     <header>
       <img src="../dist/neral-horizontal-ink.svg" alt="Neral">
       <div class="ag-header-actions">
-        <button type="button" id="control-toggle" class="control-entry" aria-haspopup="dialog" aria-expanded="false" aria-controls="control-panel">桌面操控</button>
+        <button type="button" id="control-toggle" class="control-entry" aria-haspopup="dialog" aria-expanded="false" aria-controls="control-panel" aria-label="桌面操控" title="桌面操控">
+          <svg viewBox="0 0 286 286" width="28" height="28" aria-hidden="true">
+            <defs>
+              <mask id="control-entry-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="286" height="286">
+                <rect width="286" height="286" fill="#fff"/>
+                <path d="M118 106 L118 174 L135 159 L147 187 L158 182 L146 155 L171 155 Z" fill="#000" stroke="#000" stroke-width="6" stroke-linejoin="round"/>
+              </mask>
+            </defs>
+            <g mask="url(#control-entry-cut)" fill="none" stroke="#1F1F1D" stroke-width="46" stroke-linecap="round">
+              <line x1="143" y1="143" x2="143" y2="69"/>
+              <line x1="143" y1="143" x2="207.09" y2="106"/>
+              <line x1="143" y1="143" x2="207.09" y2="180"/>
+              <line x1="143" y1="143" x2="143" y2="217"/>
+              <line x1="143" y1="143" x2="78.91" y2="180"/>
+              <line x1="143" y1="143" x2="78.91" y2="106"/>
+              <circle cx="143" cy="143" r="50" fill="#1F1F1D" stroke="none"/>
+            </g>
+          </svg>
+        </button>
         <button type="button" id="control-stop" class="control-emergency" title="停止当前桌面操控">停止</button>
         <button type="button" id="team-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="team-panel">协作</button>
       </div>
