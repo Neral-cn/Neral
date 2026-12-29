@@ -74,7 +74,8 @@ test('planner 能把中文复合指令拆成多步（只读调用）', () => {
     { key: 'k-run', name: '运行自检', role: 'ControlType.Button', actions: ['invoke'] },
     { key: 'k-agree', name: '启用开关', role: 'ControlType.CheckBox', actions: ['toggle'] },
   ];
-  const planned = createPlanner().plan({ text: '点击运行自检，然后勾选启用开关', controls, target: 'win-1' });
+  // 主干 planner 现在要求有方向的「勾选」能读到 checked；无方向的翻转用「切换勾选」。
+  const planned = createPlanner().plan({ text: '点击运行自检，然后切换勾选启用开关', controls, target: 'win-1' });
   assert.equal(planned.ok, true, planned.error);
   assert.equal(planned.steps.length, 2);
   assert.deepEqual(planned.steps.map(step => step.action), ['invoke', 'toggle']);
@@ -149,13 +150,14 @@ test('端到端：中文复合指令 → preview → 仅自己的测试窗授权
     assert.equal(typeof toggle.checked, 'boolean', 'inspect 应带上 toggle 的 checked');
     assert.equal(toggle.checked, false, '测试窗开关初始应为未勾选');
 
-    // 复合指令按新契约用「切换…然后切换…」；主干 planner 尚未收录「切换」动词时回退到勾选/取消勾选。
-    let instruction = toggle.name ? `切换${toggle.name}，然后切换${toggle.name}` : null;
+    // 复合指令用无方向的「切换勾选…然后切换勾选…」（主干 planner 的无方向 toggle）。
+    let instruction = toggle.name ? `切换勾选${toggle.name}，然后切换勾选${toggle.name}` : null;
+    const fallback = toggle.name ? `切换选中${toggle.name}，然后切换选中${toggle.name}` : null;
     if (instruction) {
       const probe = await desktop.handle({ op: 'preview', id: target.id, instruction });
-      if (!probe.ok) {
-        console.log('[flow] planner 暂不支持「切换」动词，回退为勾选/取消勾选：' + probe.error);
-        instruction = `勾选${toggle.name}，然后取消勾选${toggle.name}`;
+      if (!probe.ok && fallback) {
+        console.log('[flow] 「切换勾选」不可用，改用「切换选中」：' + probe.error);
+        instruction = fallback;
       }
     }
     if (instruction) {
