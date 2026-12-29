@@ -405,6 +405,14 @@ export function createTeamPanel({ api = window.neralAgents, sessionLabel, notify
     restoreFocus(focus);
   }
 
+  function clearDrafts() {
+    // 项目切换（含切出到无项目）时丢弃草稿，避免把上一个项目的内容发给别的会话。
+    el.delegateText.value = '';
+    el.sendText.value = '';
+    el.replyTo.value = '';
+    el.replyNote.textContent = '';
+  }
+
   async function load(force = false, quiet = false) {
     if (!team || state.loading) return;
     state.loading = true;
@@ -417,6 +425,7 @@ export function createTeamPanel({ api = window.neralAgents, sessionLabel, notify
         messages: Array.isArray(data?.messages) ? data.messages : [],
       };
       const fingerprint = JSON.stringify(next);
+      if ((state.data?.project?.id ?? null) !== (next.project?.id ?? null)) clearDrafts();
       state.data = next;
       if (quiet) {
         // 面板关闭时只更新未读角标，不重绘任何输入控件。
