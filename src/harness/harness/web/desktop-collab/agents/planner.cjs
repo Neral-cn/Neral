@@ -1,0 +1,238 @@
+'use strict';
+
+// 本机任务规划：把一句自然中文 + 控件表，变成有序的步骤列表。
+// 纯函数：不碰文件系统、不发网络、不起进程，便于单测和复用。
+
+// 动作枚举，与 Desktop.exe 的 apply.action 一致。
+const ACTIONS = Object.freeze(['invoke', 'setValue', 'select', 'toggle', 'scrollUp', 'scrollDown']);
+
+// 动词表：长的先匹配，避免「取消勾选」被「勾选」截断。
+const VERBS = Object.freeze([
+  ['取消勾选', 'toggle'],
+  ['取消选中', 'toggle'],
+  ['向下滚动', 'scrollDown'],
+  ['向上滚动', 'scrollUp'],
+  ['往下滚动', 'scrollDown'],
+  ['往上滚动', 'scrollUp'],
+  ['向下滑', 'scrollDown'],
+  ['向上滑', 'scrollUp'],
+  ['往下滚', 'scrollDown'],
+  ['往上滚', 'scrollUp'],
+  ['勾选', 'toggle'],
+  ['选中', 'toggle'],
+  ['点击', 'invoke'],
+  ['按下', 'invoke'],
+  ['输入', 'setValue'],
+  ['填写', 'setValue'],
+  ['填入', 'setValue'],
+  ['写入', 'setValue'],
+  ['选择', 'select'],
+  ['点开', 'invoke'],
+  ['点', 'invoke'],
+  ['选', 'select'],
+  ['按', 'invoke'],
+]);
+
+// 多步的分隔词，只认明确的顺序连接词，避免把逗号里的并列名词切开。
+const SEPARATORS = Object.freeze(['，然后', '，再', '然后再', '接着', '随后', '之后', '然后', '再', '；', ';', '，接着']);
+
+const MAX_INSTRUCTION = 500;
+const MAX_STEPS = 8;
+
+// 只保留可用的字符类别，防止把控制字符带进执行器。
+function clean(value) {
+  return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+}
+
+// 归一化：全角转半角、去空白、英文小写，用于名字比对。
+function fold(value) {
+  const text = clean(value)
+    .replace(/[\uff01-\uff5e]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/\u3000/g, ' ')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  return text;
+}
+
+// 从一句里取引号包裹的文本，支持中英文引号。
+function quoted(text) {
+  const match = text.match(/["'\u201c\u2018]([^"'\u201d\u2019]{1,2000})["'\u201d\u2019]/);
+  return match ? match[1] : null;
+}
+
+// 在文本里找动词：返回最先出现且最长的那一个。
+function findVerb(text) {
+  let best = null;
+  for (const [word, action] of VERBS) {
+    const at = text.indexOf(word);
+    if (at < 0) continue;
+    if (!best || at < best.at || (at === best.at && word.length > best.word.length)) {
+      best = { word, action, at };
+    }
+  }
+  return best;
+}
+
+// 把一句话拆成有序片段，「在A输入x，然后点B」切成两段。
+function split(text) {
+  let parts = [text];
+  for (const separator of SEPARATORS) {
+    parts = parts.flatMap((piece) => piece.split(separator));
+  }
+  return parts.map((piece) => piece.trim()).filter(Boolean);
+}
+
+// 去掉目标描述里的介词和客套词，留下控件名。
+function stripTarget(value) {
+  return clean(value)
+    .replace(/^[\s,，、]+/, '')
+    .replace(/^(?:请|帮我|麻烦)?(?:先|再|然后|接着)?/, '')
+    .replace(/^(?:把|将|于|在|对|给|向)/, '')
+    .replace(/(?:按钮|控件|选项|位置|那里|这个|那个)$/u, (tail) => tail)
+    .replace(/[\s,，。、]+$/, '')
+    .trim();
+}
+
+// 在控件表里找目标：完全相等优先，其次互相包含；同长度多命中视为歧义。
+function matchControls(controls, target, action) {
+  const needle = fold(target);
+  if (!needle) return { ok: false, error: '没听清要对哪个控件操作' };
+  const usable = controls.filter((item) => {
+    const actions = Array.isArray(item.actions) ? item.actions : [];
+    return actions.length === 0 || actions.includes(action);
+  });
+  if (usable.length === 0) return { ok: false, error: '当前窗口没有可操作控件' };
+
+  const exact = usable.filter((item) => fold(item.name) === needle);
+  if (exact.length === 1) return { ok: true, control: exact[0] };
+  if (exact.length > 1) return { ok: false, ambiguous: exact, error: '有多个同名控件，请手选' };
+
+  // 包含匹配：命中多个就是歧义，不按长短去猜——「保存草稿」与「保存并关闭」
+  // 都可能被「保存」指到，猜错会点到别的按钮上。
+  const loose = [];
+  for (const item of usable) {
+    const name = fold(item.name);
+    if (!name) continue;
+    if (name.includes(needle) || needle.includes(name)) loose.push(item);
+  }
+  if (loose.length === 1) return { ok: true, control: loose[0] };
+  if (loose.length > 1) return { ok: false, ambiguous: loose, error: '有多个相近控件，请手选' };
+  return { ok: false, error: '没找到「' + clean(target) + '」对应的控件' };
+}
+
+// 解析单步。返回 {ok, step} 或 {ok:false, error, ambiguous?}。
+function parseStep(text, controls) {
+  const sentence = clean(text);
+  if (!sentence) return { ok: false, error: '指令为空' };
+
+  const verb = findVerb(sentence);
+  if (!verb) return { ok: false, error: '听不懂这一步，请说明要点击、选择、勾选、滚动还是输入' };
+
+  const prefix = sentence.slice(0, verb.at);
+  const suffix = sentence.slice(verb.at + verb.word.length);
+
+  // 滚动不需要具体控件；若窗口里有可滚动列表就绑到它，否则报错。
+  if (verb.action === 'scrollUp' || verb.action === 'scrollDown') {
+    const scroller = controls.find((item) => {
+      const actions = Array.isArray(item.actions) ? item.actions : [];
+      return actions.includes('scrollUp') || actions.includes('scrollDown');
+    });
+    if (!scroller) return { ok: false, error: '当前窗口没有可滚动的区域' };
+    return {
+      ok: true,
+      step: { action: verb.action, key: scroller.key, name: scroller.name },
+    };
+  }
+
+  if (verb.action === 'setValue') {
+    // 「在搜索框输入 你好」：目标是动词前，文本是引号内或动词后。
+    const literal = quoted(suffix) ?? quoted(prefix);
+    const value = literal != null ? literal : clean(suffix.replace(/^[:：\s]+/, ''));
+    if (!value) return { ok: false, error: '没听清要输入什么' };
+    if (value.length > 2000) return { ok: false, error: '输入内容过长' };
+    const target = stripTarget(prefix.replace(/["'\u201c\u2018][^"'\u201d\u2019]*["'\u201d\u2019]/g, ''));
+    const found = matchControls(controls, target, 'setValue');
+    if (!found.ok) return found;
+    return {
+      ok: true,
+      step: { action: 'setValue', key: found.control.key, name: found.control.name, text: value },
+    };
+  }
+
+  // 其余动作：目标可能在动词前，也可能在动词后。
+  const tail = suffix.replace(/^[:：\s]+/, '');
+  const fromBefore = stripTarget(prefix);
+  const candidates = [fromBefore, stripTarget(tail)].filter(Boolean);
+
+  let lastFailure = null;
+  for (const target of candidates) {
+    const found = matchControls(controls, target, verb.action);
+    if (found.ok) {
+      return { ok: true, step: { action: verb.action, key: found.control.key, name: found.control.name } };
+    }
+    lastFailure = found;
+    if (found.ambiguous) break; // 有歧义就不再试下一个候选，交给手选。
+  }
+  return lastFailure ?? { ok: false, error: '没找到要操作的控件' };
+}
+
+// 汇总步骤成一句人话，给确认框展示。
+function summarize(steps) {
+  const label = {
+    invoke: '点击',
+    setValue: '输入',
+    select: '选择',
+    toggle: '勾选',
+    scrollUp: '向上滚动',
+    scrollDown: '向下滚动',
+  };
+  return steps
+    .map((step) => {
+      const verb = label[step.action] || step.action;
+      if (step.action === 'setValue') return `${verb}「${step.name}」为「${step.text}」`;
+      if (step.action === 'scrollUp' || step.action === 'scrollDown') return verb;
+      return `${verb}「${step.name}」`;
+    })
+    .join('，然后');
+}
+
+// createPlanner() 同步返回 { plan }；plan 纯同步，便于在 preview 里直接调用。
+function createPlanner() {
+  function plan({ text, controls, target } = {}) {
+    const instruction = clean(text);
+    if (!instruction) return { ok: false, error: '请输入要做的事' };
+    if (instruction.length > MAX_INSTRUCTION) return { ok: false, error: `指令不超过 ${MAX_INSTRUCTION} 个字` };
+    if (!Array.isArray(controls) || controls.length === 0) return { ok: false, error: '当前窗口没有可操作控件' };
+
+    const pieces = split(instruction);
+    if (pieces.length > MAX_STEPS) return { ok: false, error: `一次最多 ${MAX_STEPS} 步` };
+
+    const steps = [];
+    for (const piece of pieces) {
+      const parsed = parseStep(piece, controls);
+      if (!parsed.ok) {
+        return {
+          ok: false,
+          error: String(parsed.error || '无法理解这一步'),
+          ...(parsed.ambiguous ? { ambiguous: parsed.ambiguous.map((item) => ({ key: item.key, name: item.name, role: item.role })) } : {}),
+        };
+      }
+      steps.push(parsed.step);
+    }
+    if (steps.length === 0) return { ok: false, error: '没有可执行的步骤' };
+
+    // 同一控件连续两次写入视为重复指令，拒绝以免覆盖前一步。
+    for (let i = 1; i < steps.length; i += 1) {
+      const a = steps[i - 1];
+      const b = steps[i];
+      if (a.action === 'setValue' && b.action === 'setValue' && a.key === b.key) {
+        return { ok: false, error: '同一控件被要求写入两次，请合并成一步' };
+      }
+    }
+
+    return { ok: true, summary: summarize(steps), steps, target: target ?? null };
+  }
+  return { plan };
+}
+
+module.exports = { createPlanner, ACTIONS, SEPARATORS, VERBS, summarize, fold };
