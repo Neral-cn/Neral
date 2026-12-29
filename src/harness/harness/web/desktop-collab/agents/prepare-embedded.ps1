@@ -1,4 +1,4 @@
-param([string]$Archive = "$env:TEMP\neral-python-3.13.14.zip")
+﻿param([string]$Archive = "$env:TEMP\neral-python-3.13.14.zip")
 $ErrorActionPreference = 'Stop'
 $dest = Join-Path $PSScriptRoot 'embedded-runtime'
 if (!(Test-Path -LiteralPath $Archive)) {
@@ -11,16 +11,16 @@ node "$PSScriptRoot\native\build.cjs"
 if ($LASTEXITCODE) {throw 'Target build failed'}
 Copy-Item "$PSScriptRoot\native\Target.exe" -Destination $dest -Force
 
-# 编译并复制桌面执行器与语音执行器（源与构建脚本由队友提供，本脚本只调用并校验产物）
+# Build and copy the desktop and voice executables (sources and build scripts owned by teammates).
 foreach ($pair in @(
   @{ Script = 'build-desktop.cjs'; Exe = 'Desktop.exe' },
   @{ Script = 'build-voice.cjs'; Exe = 'Voice.exe' }
 )) {
   $scriptPath = Join-Path $PSScriptRoot ('native\' + $pair.Script)
   $exePath = Join-Path $PSScriptRoot ('native\' + $pair.Exe)
-  if (!(Test-Path -LiteralPath $scriptPath)) { throw ('缺少构建脚本：' + $scriptPath) }
+  if (!(Test-Path -LiteralPath $scriptPath)) { throw ('Missing build script: ' + $scriptPath) }
   node $scriptPath
-  if ($LASTEXITCODE) { throw ($pair.Exe + ' 构建失败') }
-  if (!(Test-Path -LiteralPath $exePath)) { throw ('构建结束但没有 ' + $exePath) }
+  if ($LASTEXITCODE) { throw ($pair.Exe + ' build failed') }
+  if (!(Test-Path -LiteralPath $exePath)) { throw ('Build finished but missing ' + $exePath) }
   Copy-Item $exePath -Destination $dest -Force
 }

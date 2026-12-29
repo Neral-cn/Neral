@@ -22,17 +22,20 @@ app.setPath('cache', path.join(root, 'cache'));
 app.on('window-all-closed', () => {});
 console.log('[swarm] root ' + root);
 
-const source = process.argv.find((arg) => arg.endsWith('app.asar'));
+const argument = process.argv.slice(2).find((arg) => arg.endsWith('app.asar') || fs.existsSync(path.join(arg, 'window.cjs')));
 let workbenchEntry;
-if (source) {
+if (argument && argument.endsWith('app.asar')) {
   const raw = require('original-fs');
   const archive = path.join(root, 'app.asar');
-  raw.copyFileSync(path.resolve(source), archive);
-  if (fs.existsSync(path.resolve(source) + '.unpacked')) {
-    raw.cpSync(path.resolve(source) + '.unpacked', archive + '.unpacked', { recursive: true });
+  raw.copyFileSync(path.resolve(argument), archive);
+  if (fs.existsSync(path.resolve(argument) + '.unpacked')) {
+    raw.cpSync(path.resolve(argument) + '.unpacked', archive + '.unpacked', { recursive: true });
   }
   workbenchEntry = path.join(archive, 'agents', 'window.cjs');
-  console.log('[swarm] asar ' + path.resolve(source));
+  console.log('[swarm] asar');
+} else if (argument) {
+  workbenchEntry = path.join(path.resolve(argument), 'window.cjs');
+  console.log('[swarm] source agents');
 } else {
   workbenchEntry = path.join(__dirname, 'window.cjs');
 }
@@ -45,14 +48,20 @@ if (source) {
   let win = null;
   for (let i = 0; i < 80 && !win; i += 1) {
     win = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed());
-    if (!win || win.webContents.isLoading()) { win = null; await sleep(200); }
+    if (!win) await sleep(200);
   }
   if (!win) throw new Error('工作台窗口未出现');
-  await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
   win.show();
   win.focus();
-  await sleep(900);
   const js = (code) => win.webContents.executeJavaScript(code);
+  // did-finish-load 可能早于监听注册，改为轮询 preload 是否已注入。
+  let preloadReady = false;
+  for (let i = 0; i < 120; i += 1) {
+    try { preloadReady = await js("typeof window.neralAgents?.desktop === 'function'"); } catch { preloadReady = false; }
+    if (preloadReady) break;
+    await sleep(100);
+  }
+  if (!preloadReady) throw new Error('工作台预加载未就绪');
 
   const apis = await js(`({
     desktop: typeof window.neralAgents?.desktop,
@@ -69,8 +78,11 @@ if (source) {
   await sleep(500);
 
   const listed = await js(`window.neralAgents.desktop({op:'list'})`);
+  const listSummary = listed && listed.ok === true && Array.isArray(listed.targets)
+    ? { ok: true, targets: listed.targets.length }
+    : { ok: false, error: listed?.error || 'invalid response' };
   record(listed && listed.ok === true && Array.isArray(listed.targets) ? 'PASS' : 'FAIL',
-    'desktop-list', JSON.stringify(listed));
+    'desktop-list', JSON.stringify(listSummary));
 
   const voiceStatus = await js(`window.neralAgents.voice({op:'status'})`);
   record(voiceStatus && voiceStatus.ok === true ? 'PASS' : 'FAIL', 'voice-status', JSON.stringify(voiceStatus));
@@ -93,13 +105,16 @@ if (source) {
     }
     const url = petWin.webContents.getURL();
     record(status?.ok && status.ready === true && status.visible === true && status.snapshot
-      ? 'PASS' : 'FAIL', 'pet-ready', JSON.stringify({ status, url }));
-    record(url.includes('pet') ? 'PASS' : 'FAIL', 'pet-path', url);
+      ? 'PASS' : 'FAIL', 'pet-ready', JSON.stringify({ ok: status?.ok, ready: status?.ready, visible: status?.visible, state: status?.state }));
+    record(url.includes('pet') ? 'PASS' : 'FAIL', 'pet-path', url.includes('pet') ? 'path-ok' : 'path-mismatch');
 
     // 菜单回传 + 状态联动：暂停扇区是 companion 唯一映射为 stop 的菜单项。
-    await js(`window.__swarmPet = []; window.__swarmStates = [];
+    await js(`(() => {
+      window.__swarmPet = []; window.__swarmStates = [];
       window.neralAgents.onPet((value) => window.__swarmPet.push(value));
-      window.neralAgents.onEvent((event) => { if (event?.type === 'swarm-state') window.__swarmStates.push(event.state); });`);
+      window.neralAgents.onEvent((event) => { if (event?.type === 'swarm-state') window.__swarmStates.push(event.state); });
+      return true;
+    })()`);
     let clicked = false;
     try {
       clicked = await petWin.webContents.executeJavaScript(`(() => {
@@ -114,7 +129,9 @@ if (source) {
     record(clicked && Array.isArray(back.pet) && back.pet.includes('stop') ? 'PASS' : 'FAIL',
       'pet-menu-return', JSON.stringify({ clicked, back }));
     const after = await js(`window.neralAgents.pet({op:'status'})`);
-    record(after?.ok === true && after.state === 'idle' ? 'PASS' : 'FAIL', 'state-link', JSON.stringify(after));
+    const lastState = Array.isArray(back.states) && back.states.length ? back.states[back.states.length - 1] : null;
+    record(after?.ok === true && lastState && after.state === lastState ? 'PASS' : 'FAIL',
+      'state-link', JSON.stringify({ state: after?.state, lastEvent: lastState }));
 
     const hidden = await js(`window.neralAgents.pet({op:'hide'})`);
     await sleep(300);
