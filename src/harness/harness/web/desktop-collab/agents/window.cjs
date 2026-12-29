@@ -1,4 +1,4 @@
-const { BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { BrowserWindow, dialog, globalShortcut, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
@@ -14,6 +14,8 @@ const { runtime: embeddedRuntime } = require('./embedded.cjs');
 const desktopModule = (() => { try { return require('./desktop.cjs'); } catch { return null; } })();
 const voiceModule = (() => { try { return require('./voice.cjs'); } catch { return null; } })();
 const companionModule = (() => { try { return require('./companion.cjs'); } catch { return null; } })();
+const pilotModule = (() => { try { return require('./pilot.cjs'); } catch { return null; } })();
+const hotkeyModule = (() => { try { return require('./hotkey.cjs'); } catch { return null; } })();
 
 function createWorkbench(root, icon) {
   const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
@@ -90,9 +92,83 @@ function createWorkbench(root, icon) {
   }
   const companion = companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null;
 
+  // —— 智能操作（Freefall 客户端翻译版）：截屏 → 模型 → 模拟点击 ——
+  let pilotConfirmEach = true; // 每步确认，默认开
+  let pilot = null;
+  let hotkey = null;
+  let talking = false;
+  function emitPilot(event) {
+    if (typeof event === 'string') { pipeState(event); return; }
+    if (event && typeof event === 'object' && event.type === 'pilot') sendWorkbench(event);
+  }
+  async function confirmPilot({ summary, title } = {}) {
+    if (!pilotConfirmEach) return true;
+    if (!win || win.isDestroyed()) return false;
+    const answer = await dialog.showMessageBox(win, {
+      type: 'question', title: 'Neral · 智能操作',
+      message: '允许执行这一步吗？',
+      detail: (title ? String(title).slice(0, 120) + '\n\n' : '') + String(summary || '').slice(0, 1200),
+      buttons: ['取消', '确认执行'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    return answer.response === 1;
+  }
+  try {
+    pilot = pilotModule?.createPilot ? pilotModule.createPilot({ dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot }) : null;
+  } catch {
+    pilot = null;
+  }
+  function stopAll() {
+    Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
+    Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
+    Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
+    talking = false;
+    pipeState('idle');
+  }
+  async function toggleTalk() {
+    if (!voice) return;
+    if (!talking) {
+      const started = await Promise.resolve(voice.handle({ op: 'start' })).catch(() => null);
+      talking = Boolean(started && started.ok);
+      if (talking) pipeState('listen');
+      return;
+    }
+    talking = false;
+    const done = await Promise.resolve(voice.handle({ op: 'finish' })).catch(() => null);
+    pipeState('idle');
+    const text = done && done.ok ? String(done.text || '').trim() : '';
+    if (!text || !pilot) return;
+    await focusWorkbench();
+    Promise.resolve(pilot.handle({ op: 'run', instruction: text })).catch(() => {});
+  }
+  // 全局热键会拦截系统组合键，只在用户显式开启后注册；关闭或退出时注销。
+  function setHotkey(enabled) {
+    if (!enabled) {
+      try { hotkey?.dispose?.(); } catch { /* 已注销 */ }
+      hotkey = null;
+      return { ok: true, enabled: false };
+    }
+    if (hotkey) return { ok: true, enabled: true };
+    if (!hotkeyModule?.createHotkey) return { ok: false, error: '热键模块未就绪' };
+    try {
+      const result = hotkeyModule.createHotkey({
+        onTalk: () => { void toggleTalk(); },
+        onStop: () => { stopAll(); },
+        globalShortcut,
+      });
+      if (!result?.ok) return { ok: false, error: result?.error || '热键注册失败' };
+      hotkey = result;
+      return { ok: true, enabled: true };
+    } catch (error) {
+      return { ok: false, error: error?.message || '热键注册失败' };
+    }
+  }
+
   async function cleanupSwarm() {
     if (swarmCleaned) return;
     swarmCleaned = true;
+    await Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
+    try { hotkey?.dispose?.(); } catch { /* 已注销 */ }
+    hotkey = null;
     await Promise.resolve(voice?.dispose?.()).catch(() => {});
     await Promise.resolve(desktop?.dispose?.()).catch(() => {});
     await Promise.resolve(companion?.dispose?.()).catch(() => {});
@@ -148,6 +224,7 @@ function createWorkbench(root, icon) {
       // 工作台关闭时立刻中断桌面执行与语音采集，避免后台自动执行。
       Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
       Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
+      Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
       Promise.resolve(freefall.stop()).catch(()=>{});
       cleanupSwarm();
     });
@@ -194,6 +271,28 @@ function createWorkbench(root, icon) {
           return result;
         } catch {
           return { ok: false, error: '语音模块暂不可用' };
+        }
+      }
+      case 'pilot': {
+        const op = id && typeof id === 'object' ? id.op : null;
+        if (op === 'config') {
+          const hasConfirm = typeof id.confirmEach === 'boolean';
+          const hasHotkey = typeof id.hotkey === 'boolean';
+          if (!hasConfirm && !hasHotkey) return { ok: false, error: 'config 需要 confirmEach 或 hotkey' };
+          if (hasConfirm) pilotConfirmEach = id.confirmEach;
+          const hotkeyResult = hasHotkey ? setHotkey(id.hotkey) : { ok: true, enabled: Boolean(hotkey) };
+          return { ...hotkeyResult, confirmEach: pilotConfirmEach };
+        }
+        if (!pilot) return { ok: false, error: '智能操作模块未就绪' };
+        if (!['run','stop','status'].includes(op)) return { ok: false, error: '未知智能操作' };
+        if (op === 'run' && (typeof id.instruction !== 'string' || !id.instruction.trim() || id.instruction.length > 1000)) {
+          return { ok: false, error: '请输入 1 到 1000 个字符的指令' };
+        }
+        try {
+          const result = await pilot.handle(op === 'run' ? { op, instruction: id.instruction } : { op });
+          return op === 'status' ? { ...result, confirmEach: pilotConfirmEach, hotkey: Boolean(hotkey) } : result;
+        } catch {
+          return { ok: false, error: '智能操作模块暂不可用' };
         }
       }
       case 'pet': {

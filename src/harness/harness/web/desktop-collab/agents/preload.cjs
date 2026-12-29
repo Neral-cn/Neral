@@ -6,6 +6,7 @@ api.freefall = action => ipcRenderer.invoke('neral:agents','freefall',action);
 api.desktop = request => ipcRenderer.invoke('neral:agents','desktop',request);
 api.voice = request => ipcRenderer.invoke('neral:agents','voice',request);
 api.pet = request => ipcRenderer.invoke('neral:agents','pet',request);
+api.pilot = request => ipcRenderer.invoke('neral:agents','pilot',request);
 api.onPet = callback => {
   const listener = (_, intent) => callback(intent);
   ipcRenderer.on('neral:agents:pet', listener);

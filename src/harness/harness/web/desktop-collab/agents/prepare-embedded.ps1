@@ -14,7 +14,8 @@ Copy-Item "$PSScriptRoot\native\Target.exe" -Destination $dest -Force
 # Build and copy the desktop and voice executables (sources and build scripts owned by teammates).
 foreach ($pair in @(
   @{ Script = 'build-desktop.cjs'; Exe = 'Desktop.exe' },
-  @{ Script = 'build-voice.cjs'; Exe = 'Voice.exe' }
+  @{ Script = 'build-voice.cjs'; Exe = 'Voice.exe' },
+  @{ Script = 'build-pilot.cjs'; Exe = 'Pilot.exe' }
 )) {
   $scriptPath = Join-Path $PSScriptRoot ('native\' + $pair.Script)
   $exePath = Join-Path $PSScriptRoot ('native\' + $pair.Exe)
