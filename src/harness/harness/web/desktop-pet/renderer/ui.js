@@ -19,6 +19,14 @@ const SECTOR_LABELS = Object.freeze({
   mode: '日常/工作',
 });
 
+// 控制条「入口」行：桌面操控 / 语音 / 停止。只把意图名字交给主程序（window.neralCompanion），
+// 这里不执行任何真实操作，也不申请任何权限。
+const COMPANION_ENTRIES = Object.freeze({
+  desktop: '桌面操控',
+  voice: '语音',
+  stop: '停止',
+});
+
 const BADGE_TITLES = Object.freeze({
   running: '运行中',
   interrupted: '已中断',
@@ -49,6 +57,43 @@ export function createUi({ pet, close, onIntent } = {}) {
   const modeButtons = [...document.querySelectorAll('.pet-mode [data-mode]')];
   const actionButtons = [...document.querySelectorAll('[data-emote]')];
   const sectors = [...menu.querySelectorAll('.pet-sector')];
+
+  // 「入口」行动态补进 #pet-bar：index.html 与美术图集都不用改。
+  function buildCompanionRow() {
+    if (!bar || document.getElementById('pet-companion-row')) return [];
+    const row = document.createElement('div');
+    row.className = 'pet-bar-row';
+    row.id = 'pet-companion-row';
+    const label = document.createElement('span');
+    label.className = 'pet-bar-label';
+    label.textContent = '入口';
+    row.append(label);
+    const buttons = Object.entries(COMPANION_ENTRIES).map(([name, title]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pet-bar-btn';
+      button.dataset.companion = name;
+      button.textContent = title;
+      button.addEventListener('click', () => requestCompanion(name));
+      row.append(button);
+      return button;
+    });
+    bar.append(row);
+    return buttons;
+  }
+
+  function requestCompanion(name) {
+    let sent = false;
+    try {
+      sent = Boolean(window.neralCompanion?.intent?.(name));
+    } catch {
+      // 主程序未接入或桥抛错时按未发送处理。
+      sent = false;
+    }
+    showToast(sent ? `已请求：${COMPANION_ENTRIES[name]}` : '主程序未接入，入口不可用');
+  }
+
+  buildCompanionRow();
 
   let barVisible = false;
   let barBeforeMenu = false;
