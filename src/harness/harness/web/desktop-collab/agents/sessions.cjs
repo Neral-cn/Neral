@@ -126,6 +126,15 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
     return Buffer.concat(entry.replay).toString('utf8');
   }
 
+  // ConPTY releases its native handle before onExit reaches JavaScript.
+  // stop, failed startup and app shutdown must share the same one-shot guard.
+  function terminate(id, entry) {
+    if (!entry?.pty || entry.stopping) return;
+    entry.stopping = true;
+    try { mailbox?.revoke?.(id); } catch {}
+    try { entry.pty.kill?.(); } catch { /* already closed */ }
+  }
+
   function finish(id, exitCode) {
     const record = records.get(id);
     const entry = live.get(id);
@@ -161,21 +170,11 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
       disposed = true;
       // 结束运行中的进程，但保留工作区目录与元数据，便于下次恢复。
       for (const [id, entry] of [...live]) {
-        if (entry.pty) {
-          try {
-            entry.pty.kill?.();
-          } catch {
-            // 进程可能已自行退出。
-          }
-        }
+        terminate(id, entry);
         const record = records.get(id);
         if (record && record.state === 'running') {
           record.state = 'exited';
           record.exitCode = null;
-        }
-        // P1：逐一撤销仍存活的会话凭据。
-        if (mailbox && typeof mailbox.revoke === 'function') {
-          try { mailbox.revoke(id); } catch { /* 同上 */ }
         }
       }
       live.clear();
@@ -232,8 +231,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
           record.branch = worktree.branch ?? null;
           record.base = worktree.base ?? record.base;
         }
-        if (disposed) throw new Error('disposed');
-
+        if (disposed || record.state !== 'running') throw new Error('session cancelled');
         if (typeof spawnCli !== 'function') throw new Error('spawnCli required');
         const pty = spawnCli({ cli, cwd: record.cwd, cols, rows, mailboxEnv });
         const entry = { pty, replay: [], onExit: null };
@@ -251,6 +249,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
         tell({ type: 'session', session: view });
         return view;
       } catch (error) {
+        terminate(id,live.get(id));
         live.delete(id);
         if (mailbox && typeof mailbox.revoke === 'function') mailbox.revoke(id);
         record.state = 'exited';
@@ -264,13 +263,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
     async stop(id) {
       await ready;
       const entry = live.get(id);
-      if (entry?.pty) {
-        try {
-          entry.pty.kill?.();
-        } catch {
-          // 忽略已退出的进程。
-        }
-      }
+      terminate(id,entry);
       // 没有活进程时也要把记录收敛到终态，避免永远停在 running。
       const record = records.get(id);
       if (!record) return null;
@@ -281,7 +274,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
     async write(id, data) {
       await ready;
       const entry = live.get(id);
-      if (!entry?.pty) throw new Error('session not running');
+      if (!entry?.pty || entry.stopping) throw new Error('session not running');
       entry.pty.write(String(data));
       return true;
     },
@@ -289,7 +282,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
     async resize(id, cols, rows) {
       await ready;
       const entry = live.get(id);
-      if (!entry?.pty) throw new Error('session not running');
+      if (!entry?.pty || entry.stopping) throw new Error('session not running');
       entry.pty.resize(Number(cols), Number(rows));
       return true;
     },

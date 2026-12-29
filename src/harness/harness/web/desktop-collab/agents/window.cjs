@@ -142,6 +142,7 @@ function createWorkbench(root, icon) {
   });
   return { show, setContext, readDelivery:team.readDelivery, async dispose() {
     closing = true;
+    if (win && !win.isDestroyed()) win.destroy();
     ipcMain.removeHandler('neral:agents');
     await manager.dispose();
     await mailbox.dispose();

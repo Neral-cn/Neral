@@ -9,6 +9,18 @@ const {createTeam}=require('./team.cjs');
 const {createLedger}=require('./ledger.cjs');
 const {createMailbox}=require('./mailbox.cjs');
 
+test('终端退出事件延迟时，停止和关窗合计仅释放一次原生句柄',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'neral-stop-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  let kills=0;
+  const manager=require('./sessions.cjs').createManager({root,emit(){},inspectRepo(){assert.fail()},
+    spawnCli:()=>({kill(){kills++}})});
+  const session=await manager.start({mode:'folder',repo:root,cli:'codex'});
+  await Promise.all([manager.stop(session.id),manager.stop(session.id)]);
+  await manager.dispose();
+  assert.equal(kills,1);
+});
+
 test('两个独立 CLI 子进程通过本机管道提问、回复、委派和交付', {timeout:20000},async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'neral-flow-'));
   const a=id(), b=id();
