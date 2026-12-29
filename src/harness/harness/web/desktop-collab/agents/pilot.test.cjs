@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const {
   createPilot,
+  createProvider,
   envProvider,
   toRequest,
   pilotKeys,
@@ -302,4 +303,30 @@ test('envProvider 缺任一变量即视为未配置', () => {
   assert.equal(openai.name, 'openai');
   const anthropic = envProvider({ NERAL_PILOT_BASE_URL: 'http://x', NERAL_PILOT_API_KEY: 'k', NERAL_PILOT_MODEL: 'claude-3' });
   assert.equal(anthropic.name, 'anthropic');
+});
+
+test('createProvider 缺任一项即未配置；config 优先于环境变量', async () => {
+  assert.equal(createProvider({}), null);
+  assert.equal(createProvider({ baseUrl: 'http://x', apiKey: 'k' }), null);
+  const fromConfig = createProvider({ baseUrl: 'http://x/v1/', apiKey: 'k', model: 'gpt' });
+  assert.equal(fromConfig.name, 'openai');
+
+  // config 没有 key 时回退到环境变量。
+  const saved = { ...process.env };
+  process.env.NERAL_PILOT_BASE_URL = 'http://env';
+  process.env.NERAL_PILOT_API_KEY = 'env-key';
+  process.env.NERAL_PILOT_MODEL = 'claude-env';
+  try {
+    const { pilot } = harness({ provider: undefined });
+    const status = await pilot.handle({ op: 'status' });
+    assert.equal(status.configured, true, '应回退到环境变量');
+    pilot.dispose();
+    const fallback = createPilot({ dir: DIR, confirm: () => true, provider: undefined, config: { baseUrl: 'http://x' } });
+    assert.equal((await fallback.handle({ op: 'status' })).configured, false, 'config 不完整且无环境变量时未配置');
+    fallback.dispose();
+  } finally {
+    for (const key of ['NERAL_PILOT_BASE_URL', 'NERAL_PILOT_API_KEY', 'NERAL_PILOT_MODEL']) {
+      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    }
+  }
 });

@@ -94,13 +94,11 @@ function toRequest(action) {
   }
 }
 
-// 从环境变量构造默认 provider；缺任何一项都返回 null（不伪造）。
-function envProvider(env = process.env, fetchImpl = globalThis.fetch) {
-  const base = env.NERAL_PILOT_BASE_URL;
-  const apiKey = env.NERAL_PILOT_API_KEY;
-  const model = env.NERAL_PILOT_MODEL;
-  if (!base || !apiKey || !model) return null;
-  const root = String(base).replace(/\/+$/, '');
+// 按 {baseUrl, apiKey, model} 构造 provider；缺任何一项都返回 null（不伪造）。
+// baseUrl：OpenAI 兼容填到 /v1（请求 root + /chat/completions）；Anthropic 填站点根（请求 root + /v1/messages）。
+function createProvider({ baseUrl, apiKey, model } = {}, fetchImpl = globalThis.fetch) {
+  if (!baseUrl || !apiKey || !model) return null;
+  const root = String(baseUrl).replace(/\/+$/, '');
   const anthropic = /anthropic/i.test(root) || /claude/i.test(model);
 
   async function complete({ system, prompt, image }) {
@@ -157,6 +155,15 @@ function envProvider(env = process.env, fetchImpl = globalThis.fetch) {
   }
 
   return { name: anthropic ? 'anthropic' : 'openai', model, complete };
+}
+
+// 从环境变量构造默认 provider。
+function envProvider(env = process.env, fetchImpl = globalThis.fetch) {
+  return createProvider({
+    baseUrl: env.NERAL_PILOT_BASE_URL,
+    apiKey: env.NERAL_PILOT_API_KEY,
+    model: env.NERAL_PILOT_MODEL,
+  }, fetchImpl);
 }
 
 // 启动一个 Pilot.exe 进程并保持：逐行请求、逐行响应。
@@ -221,12 +228,13 @@ function openPilot(dir, { timeoutMs = CALL_TIMEOUT_MS } = {}) {
 
 const sleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); if (t.unref) t.unref(); });
 
-function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {}) {
+function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invoke } = {}) {
   if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir)) throw new TypeError('dir must be an absolute path');
   if (typeof confirm !== 'function') throw new TypeError('confirm required');
   if (!Number.isInteger(maxSteps) || maxSteps < 1) throw new TypeError('maxSteps must be a positive integer');
 
-  const model = provider === undefined ? envProvider() : provider;
+  // provider 优先；其次 config（pilot.json）；最后环境变量。
+  const model = provider === undefined ? (config ? createProvider(config) : envProvider()) : provider;
   const steps = Math.min(maxSteps, 24);
 
   let running = false;
@@ -433,6 +441,7 @@ function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {
 module.exports = {
   createPilot,
   openPilot,
+  createProvider,
   envProvider,
   toRequest,
   pilotKeys,

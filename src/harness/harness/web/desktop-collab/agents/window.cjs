@@ -1,6 +1,7 @@
 const { BrowserWindow, dialog, globalShortcut, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const git = require('./worktrees.cjs');
 const { detectClis, spawnCli } = require('./cli.cjs');
@@ -113,7 +114,10 @@ function createWorkbench(root, icon) {
     return answer.response === 1;
   }
   try {
-    pilot = pilotModule?.createPilot ? pilotModule.createPilot({ dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot }) : null;
+    // 模型 API：优先读数据目录下的 pilot.json（{baseUrl, apiKey, model}），否则由 pilot 读环境变量。
+    let config = null;
+    try { config = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8')); } catch { config = null; }
+    pilot = pilotModule?.createPilot ? pilotModule.createPilot({ dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config }) : null;
   } catch {
     pilot = null;
   }
