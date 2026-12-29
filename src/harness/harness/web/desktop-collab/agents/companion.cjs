@@ -28,8 +28,12 @@ const INTENTS = Object.freeze(['voice', 'desktop', 'stop']);
 // 六芒星扇区 → 统一意图。只有「暂停全部」归 companion，其余扇区不在这层处理。
 const SECTOR_INTENTS = Object.freeze({ pause: 'stop' });
 const SNAPSHOT_KEYS = Object.freeze(['mode', 'state', 'menu', 'animation', 'emote', 'speed']);
-// 打包路径 ../pet 优先，其次开发路径 ../../desktop-pet（都相对 agents 目录）。
-const PET_ROOTS = Object.freeze(['../pet', '../../desktop-pet']);
+// 桌宠目录候选（都相对 agents 目录），按顺序取第一个含 index.html 的：
+//   ../pet              约定的打包路径；
+//   ../../desktop-pet   开发路径，指向仓库里的桌宠源码；
+//   pet                 build-collab 实际复制出的 agents/pet（打包白名单 agents/pet/**）。
+// 开发时若跑过一次构建，agents/pet 只是快照，所以排在开发路径之后，避免遮住源码。
+const PET_ROOTS = Object.freeze(['../pet', '../../desktop-pet', 'pet']);
 
 function fail(error) {
   return { ok: false, error };
@@ -67,7 +71,7 @@ function sanitizeSnapshot(value) {
  * @param {object} [options]
  * @param {(intent: 'voice'|'desktop'|'stop') => void} [options.onIntent] 桌宠意图回调；缺省时意图被丢弃。
  * @param {object} [options.electron] 注入用（测试/自建临时应用）；缺省时 require('electron')。
- * @param {string} [options.petRoot] 桌宠目录；缺省时按 ../pet、../../desktop-pet 解析。
+ * @param {string} [options.petRoot] 桌宠目录；缺省时按 ../pet、../../desktop-pet、pet 解析。
  * @param {Function} [options.createDrag] 拖拽控制器工厂；缺省时取桌宠目录的 drag.cjs。
  */
 function createCompanion(options = {}) {
@@ -247,7 +251,7 @@ function createCompanion(options = {}) {
     if (!el || !el.BrowserWindow) throw Error('桌宠需要在 Electron 主进程里打开');
     const indexFile = petRoot ? path.join(petRoot, 'index.html') : '';
     if (!indexFile || !fs.existsSync(indexFile)) {
-      throw Error('未找到桌宠资源目录（../pet 或 ../../desktop-pet）');
+      throw Error('未找到桌宠资源目录（../pet、../../desktop-pet 或 agents/pet）');
     }
     const { BrowserWindow, screen } = el;
     indexUrl = pathToFileURL(indexFile).href;

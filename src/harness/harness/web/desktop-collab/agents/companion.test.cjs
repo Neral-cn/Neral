@@ -152,7 +152,7 @@ function ready(electron, win) {
   electron.ipcMain.emit('neral-pet:event', trusted(win), { v: 1, type: 'ready', value: SNAPSHOT });
 }
 
-test('桌宠目录：打包路径 ../pet 优先，其次开发路径 ../../desktop-pet', () => {
+test('桌宠目录：../pet 优先，其次开发路径，最后 build-collab 复制出的 agents/pet', () => {
   assert.equal(companionModule.resolvePetRoot(), PET_ROOT);
 
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-root-'));
@@ -161,6 +161,13 @@ test('桌宠目录：打包路径 ../pet 优先，其次开发路径 ../../deskt
     fs.mkdirSync(agents, { recursive: true });
     assert.equal(companionModule.resolvePetRoot(agents), null);
 
+    // 只有 agents/pet（打包后的实际布局）时也要能找到。
+    const inAgents = path.join(agents, 'pet');
+    fs.mkdirSync(inAgents, { recursive: true });
+    fs.writeFileSync(path.join(inAgents, 'index.html'), '');
+    assert.equal(companionModule.resolvePetRoot(agents), inAgents);
+
+    // 开发路径优先于 agents/pet：跑过一次构建后，agents/pet 只是快照，不能遮住源码。
     const dev = path.join(base, 'desktop-pet');
     fs.mkdirSync(dev, { recursive: true });
     fs.writeFileSync(path.join(dev, 'index.html'), '');
