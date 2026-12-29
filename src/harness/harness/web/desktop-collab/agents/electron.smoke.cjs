@@ -141,6 +141,8 @@ async function run() {
   assert.equal(await js('document.activeElement===document.querySelectorAll(".ag-tab")[1]'),true);
   await js('document.activeElement.blur()');
   await js(ap+'stop('+JSON.stringify(running[0].id)+')');
+  assert.equal(await js(ap+'resize('+JSON.stringify(running[0].id)+',90,25)'),false);
+  assert.equal(await js(ap+'write('+JSON.stringify(running[0].id)+',"")'),false);
   await wait(2000);
   const left = (await js(ap+'list()')).filter(s=>s.state==='running');
   assert.equal(left.length,2);

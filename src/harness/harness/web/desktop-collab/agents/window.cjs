@@ -127,8 +127,8 @@ function createWorkbench(root, icon) {
     switch (action) {
       case 'write':
         if (typeof a !== 'string' || a.length > 1048576) throw Error('输入过长');
-        return manager.write(id,a);
-      case 'resize': size(a,b); return manager.resize(id,a,b);
+        return terminalEvent(manager.write(id,a));
+      case 'resize': size(a,b); return terminalEvent(manager.resize(id,a,b));
       case 'attach': return manager.attach(id);
       case 'stop': return manager.stop(id);
       case 'open': {
@@ -140,6 +140,15 @@ function createWorkbench(root, icon) {
       default: throw Error('未知操作');
     }
   });
+  // xterm may acknowledge a final control sequence after stop was requested.
+  // A late input/resize is ignored, never retried against a different PTY.
+  async function terminalEvent(event) {
+    try { return await event; }
+    catch (error) {
+      if (error.message === 'session not running') return false;
+      throw error;
+    }
+  }
   return { show, setContext, readDelivery:team.readDelivery, async dispose() {
     closing = true;
     if (win && !win.isDestroyed()) win.destroy();
