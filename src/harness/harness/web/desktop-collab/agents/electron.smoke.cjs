@@ -25,6 +25,13 @@ async function run() {
   const packaged = process.argv.find(a=>a.endsWith('app.asar'));
   if (packaged) Object.defineProperty(process,'resourcesPath',{value:path.dirname(path.resolve(packaged))});
   const entry = packaged ? path.resolve(packaged,'agents','window.cjs') : './window.cjs';
+  const cliModule = require(packaged ? path.resolve(packaged,'agents','cli.cjs') : './cli.cjs');
+  const originalSpawn = cliModule.spawnCli;
+  let firstEnv;
+  cliModule.spawnCli = options=>{
+    firstEnv ??= options.mailboxEnv;
+    return originalSpawn(options);
+  };
   bench = require(entry).createWorkbench(path.join(root,'agents'));
   bench.show();
   const window = BrowserWindow.getAllWindows()[0];
@@ -89,6 +96,27 @@ async function run() {
   await capture('running');
   const running = (await js(ap+'list()')).filter(s=>s.state==='running');
   assert.equal(new Set(running.map(s=>s.cwd)).size,3);
+  const exec = require('node:util').promisify(require('node:child_process').execFile);
+  const mail = async (...args)=>{
+    const {stdout}=await exec(process.execPath,[cliModule.mailToolPath(),...args],{
+      windowsHide:true,timeout:6000,
+      env:{SystemRoot:process.env.SystemRoot,ELECTRON_RUN_AS_NODE:'1',...firstEnv}
+    });
+    return JSON.parse(stdout).result;
+  };
+  const sent=await mail('send','--request-id',require('node:crypto').randomUUID(),'--to','operator','--text','进度核对');
+  await js('document.querySelector("#team-toggle").click();document.querySelector("[data-tab=messages]").click()');
+  await poll(()=>js('!!document.querySelector("[data-action=reply]")'),'收到会话消息');
+  await js(`(()=>{
+    document.querySelector('[data-action=reply]').click();
+    const field=document.querySelector('#team-send-text');
+    field.value='已收到';field.dispatchEvent(new Event('input',{bubbles:true}));
+    document.querySelector('[data-action=send]').click();
+  })()`);
+  await poll(async()=>(await mail('list')).messages.some(m=>m.replyTo===sent.id && m.text==='已收到'),'命令行收到界面回复');
+  await capture('messages');
+  await js('document.querySelector("#team-close").click()');
+  console.log('PASS CLI to UI and threaded reply');
   // mkdtemp 可能返回 8.3 短路径，工作树 cwd 是 realpath，统一按长路径比较。
   const worktreeRoot = fs.realpathSync.native(path.join(root,'agents','worktrees'));
   for(const s of running){
