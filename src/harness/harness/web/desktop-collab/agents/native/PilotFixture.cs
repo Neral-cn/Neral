@@ -22,6 +22,21 @@ internal static class PilotFixture
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, INPUT[] inputs, int size);
 
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("shcore.dll")]
+    private static extern int SetProcessDpiAwareness(int value);
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDPIAware();
+
+    // 与 Pilot.exe 一致：坐标一律用物理像素，否则缩放显示器上会出现换算偏差。
+    private static void EnableDpiAwareness()
+    {
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch { /* 旧系统 */ }
+        try { if (SetProcessDpiAwareness(2) == 0) return; } catch { /* 旧系统 */ }
+        try { SetProcessDPIAware(); } catch { /* 保持默认 */ }
+    }
+
     private static string statePath;
     private static Button button;
     private static TextBox box;
@@ -30,6 +45,7 @@ internal static class PilotFixture
     [STAThread]
     private static void Main(string[] args)
     {
+        EnableDpiAwareness();
         if (args.Length > 0 && args[0] == "--esc")
         {
             Escape();
@@ -43,6 +59,8 @@ internal static class PilotFixture
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(120, 120);
         form.ClientSize = new Size(420, 260);
+        // 测试窗必须压在所有窗口之上，否则全屏截图里看不到它，模型会点到别的程序。
+        form.TopMost = true;
 
         button = new Button();
         button.Text = "点击我";

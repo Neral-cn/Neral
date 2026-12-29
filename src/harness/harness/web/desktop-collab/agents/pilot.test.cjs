@@ -138,6 +138,37 @@ test('多个动作按顺序执行，double_click 变成 count=2', async () => {
   pilot.dispose();
 });
 
+test('截图与上一步相同、动作连续重复时，提示模型换个做法', async () => {
+  const provider = scriptedProvider(['click 10 20', 'click 10 20', 'click 10 20', 'done']);
+  const { pilot } = harness({ provider, maxSteps: 6 });
+  const out = await pilot.handle({ op: 'run', instruction: '点按钮' });
+  assert.equal(out.ok, true);
+
+  assert.doesNotMatch(provider.seen[0].prompt, /完全相同/);
+  assert.match(provider.seen[1].prompt, /完全相同/, '第二张截图没变化应提示');
+  assert.doesNotMatch(provider.seen[1].prompt, /你已经连续/, '只重复了一次还算正常');
+  assert.match(provider.seen[3].prompt, /你已经连续 2 次/, '重复到第三次后应明确提示');
+  pilot.dispose();
+});
+
+test('动作有变化时不提示“连续重复”', async () => {
+  const provider = scriptedProvider(['click 10 20', 'click 90 20', 'done']);
+  const { pilot } = harness({ provider, maxSteps: 5 });
+  const out = await pilot.handle({ op: 'run', instruction: '换位置点' });
+  assert.equal(out.ok, true);
+  for (const seen of provider.seen) assert.doesNotMatch(seen.prompt, /你已经连续/);
+  pilot.dispose();
+});
+
+test('坐标个位数抖动不算新动作', async () => {
+  const provider = scriptedProvider(['click 10 20', 'click 12 23', 'click 13 24', 'done']);
+  const { pilot } = harness({ provider, maxSteps: 5 });
+  const out = await pilot.handle({ op: 'run', instruction: '点按钮' });
+  assert.equal(out.ok, true);
+  assert.match(provider.seen[3].prompt, /你已经连续 2 次/, '10 像素内视为同一动作');
+  pilot.dispose();
+});
+
 test('坐标越出截图范围时拒绝，不执行', async () => {
   const provider = scriptedProvider(['click 5000 5000']);
   const { pilot, runtime } = harness({ provider });

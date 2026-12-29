@@ -312,8 +312,19 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
       event('screenshot', { detail: `${shot.width}x${shot.height}` });
       if (stopped) { state('idle'); event('stopped'); return { ok: false, error: '已停止' }; }
 
+      // 防呆：模型看不到“已生效但无视觉反馈”的变化时会反复做同一件事。
+      // 截图与上一步完全一致、或同一动作连续重复时，在提示里点明，让它换思路或收尾。
+      let previousImage = null;
+      let previousSignature = '';
+      let repeats = 0;
+
       for (step = 1; step <= steps; step += 1) {
         if (stopped) break;
+
+        const unchanged = previousImage !== null && shot.data === previousImage;
+        const hints = [];
+        if (unchanged) hints.push('这张截图与上一步操作前完全相同：上一步可能没有产生可见效果，或该控件本来就没有可见反馈。不要盲目重复；如果任务已经完成，输出 done 动作。');
+        if (repeats >= 2) hints.push(`你已经连续 ${repeats} 次做了同样的动作，仍没有进展。请换一种做法（例如换位置、先聚焦再输入），或输出 done/stop。`);
 
         state('think');
         event('thinking');
@@ -327,6 +338,8 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
               '已执行步骤：' + (trail.length ? trail.join('；') : '无'),
               '',
               '这是当前截图。请只输出下一步的一行动作。',
+              '同一个按钮或控件不要连续点击多次：点击后画面没有明显变化，先判断任务是否已完成，完成就输出 done；要再操作就换控件或换方法。',
+              ...(hints.length ? ['', ...hints] : []),
             ].join('\n'),
             image: { mime: shot.mime || 'image/jpeg', data: shot.data },
             step: step - 1,
@@ -361,8 +374,17 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
           const request = toRequest(action);
           if (!request) return fail('不支持的动作：' + action.action);
 
+          // 同一动作用 10 像素容差判重：坐标的个位数抖动不算新动作。
+          const signature = action.action + ':' + [action.x, action.y, action.x1, action.y1, action.x2, action.y2]
+            .map((value) => (Number.isFinite(value) ? Math.round(value / 10) : '-')).join(',')
+            + ':' + (action.text ? action.text.length : '') + ':' + (action.keys ? action.keys.join('+') : '')
+            + ':' + (action.count || 1);
+          repeats = signature === previousSignature ? repeats + 1 : 0;
+          previousSignature = signature;
+
           const label = describe(action);
           event('action', { action: action.action, detail: label });
+          previousImage = shot.data;
           const result = await send(request);
           if (!result || result.ok !== true) {
             const reason = String((result && result.error) || '动作执行失败');

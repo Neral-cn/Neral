@@ -284,6 +284,21 @@ namespace Neral.Pilot
         public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
         [DllImport("kernel32.dll")]
         public static extern IntPtr GetModuleHandle(string name);
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("shcore.dll")]
+        private static extern int SetProcessDpiAwareness(int value);
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        // 截图、换算、注入必须统一用物理像素。DPI-unaware 时 GetSystemMetrics 给逻辑尺寸，
+        // CopyFromScreen 却按物理像素拷贝，显示器有缩放时截图内容和坐标映射会错位。
+        public static void EnableDpiAwareness()
+        {
+            try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch { /* 旧系统没有这个入口 */ }
+            try { if (SetProcessDpiAwareness(2) == 0) return; } catch { /* 旧系统没有 shcore */ }
+            try { SetProcessDPIAware(); } catch { /* 保持系统默认 */ }
+        }
 
         public static bool ModifierHeld()
         {
@@ -319,6 +334,7 @@ namespace Neral.Pilot
         [STAThread]
         private static int Main()
         {
+            Win32.EnableDpiAwareness();
             StartHooks();
             using (var reader = new StreamReader(Console.OpenStandardInput(), Utf8, false, 4096, false))
             {
