@@ -1,5 +1,6 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { createTeamPanel } from './team.js';
 
 const api = window.neralAgents;
 const paper = {
@@ -76,6 +77,11 @@ function sessionMeta(session) {
   const branch = session.branch ? ` · ${session.branch.slice(0,14)}` : '';
   const base = session.base ? ` · ${String(session.base).slice(0, 7)}` : '';
   return `${repo}${branch}${base}`;
+}
+
+function sessionLabel(session) {
+  return [cliName(session?.cli), baseName(session?.repo), session?.branch?.slice(0, 14)].filter(Boolean).join(' · ') ||
+    String(session?.id || '会话');
 }
 
 function exitLabel(session) {
@@ -651,6 +657,7 @@ function unavailable() {
 async function init() {
   bind();
   buildPanes();
+  createTeamPanel({ api, sessionLabel, notify: toast });
   if (!api || typeof api.onEvent !== 'function') {
     unavailable();
     return;
