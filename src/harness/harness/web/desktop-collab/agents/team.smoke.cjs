@@ -173,7 +173,8 @@ async function closePanel() {
   })()`);
   if (!byButton) await js('document.getElementById("team-panel").close()');
   await poll(() => js('document.getElementById("team-panel").open === false'), '协作面板关闭');
-  assert.equal(await js('document.getElementById("team-toggle").getAttribute("aria-expanded")'), 'false');
+  await poll(() => js('document.getElementById("team-toggle").getAttribute("aria-expanded") === "false"'),
+    '关闭状态同步');
 }
 
 async function jobStatus(jobId) {
@@ -283,8 +284,8 @@ async function run() {
   }
   const session = await poll(async () => {
     const data = await list();
-    return data.sessions.find(item => item.state === 'running') || null;
-  }, '真实 CLI 会话启动', 40000);
+    return data.sessions.find(item => item.state === 'running' && item.projectId === 'p1') || null;
+  }, '真实 CLI 会话启动并自动绑定', 60000);
   assert.equal(session.cli, cli);
   assert.equal(session.projectId, 'p1', '新会话没有自动绑定到项目');
   assert.equal(session.state, 'running');
