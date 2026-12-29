@@ -1,0 +1,314 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const { createDesktop, looksSensitive, TICKET_MS, MAX_STEPS } = require('./desktop.cjs');
+
+// 自建临时应用：不触碰任何真实窗口，执行器完全由测试内的假实现代替。
+const DIR = path.join(__dirname, 'native');
+
+const TARGETS = [{ id: 'win-1', title: '自制测试应用', app: 'fixture.exe' }];
+
+const CONTROLS = [
+  { key: 'k-name', name: '姓名', role: 'textfield', actions: ['setValue'] },
+  { key: 'k-agree', name: '同意条款', role: 'checkbox', actions: ['toggle'] },
+  { key: 'k-save', name: '保存', role: 'button', actions: ['invoke'] },
+  { key: 'k-list', name: '文件列表', role: 'list', actions: ['scrollUp', 'scrollDown'] },
+];
+
+// 假执行器：记录每次调用，按 payload 返回预设结果。
+function fakeRuntime(options = {}) {
+  const calls = [];
+  const state = { targets: TARGETS.map((item) => ({ ...item })), controls: CONTROLS.map((item) => ({ ...item })) };
+  const invoke = async (payload) => {
+    calls.push(payload);
+    if (options.throwOn && options.throwOn(payload)) throw new Error('boom');
+    if (payload.op === 'list') return { ok: true, targets: state.targets };
+    if (payload.op === 'inspect') {
+      if (!state.targets.some((item) => item.id === payload.id)) return { ok: false, error: 'no target' };
+      return { ok: true, controls: state.controls };
+    }
+    if (payload.op === 'apply') {
+      if (options.apply) return options.apply(payload, state);
+      return { ok: true, verified: true, detail: 'ok' };
+    }
+    return { ok: false, error: 'unknown op' };
+  };
+  return { invoke, calls, state };
+}
+
+function harness(options = {}) {
+  const runtime = options.runtime || fakeRuntime();
+  const emitted = [];
+  const confirmed = [];
+  const desktop = createDesktop({
+    dir: DIR,
+    confirm: async (info) => {
+      confirmed.push(info);
+      return options.approve == null ? true : options.approve;
+    },
+    active: () => (options.active == null ? true : options.active),
+    emit: (name) => emitted.push(name),
+    invoke: runtime.invoke,
+    now: options.now,
+  });
+  return { desktop, runtime, emitted, confirmed };
+}
+
+test('参数校验：dir 必须绝对路径，confirm 与 active 必填', () => {
+  assert.throws(() => createDesktop({}), TypeError);
+  assert.throws(() => createDesktop({ dir: 'relative', confirm: () => true, active: () => true }), TypeError);
+  assert.throws(() => createDesktop({ dir: DIR, active: () => true }), TypeError);
+  assert.throws(() => createDesktop({ dir: DIR, confirm: () => true }), TypeError);
+});
+
+test('list 返回目标列表并经过 listen 状态', async () => {
+  const { desktop, emitted } = harness();
+  const out = await desktop.handle({ op: 'list' });
+  assert.equal(out.ok, true);
+  assert.equal(out.targets.length, 1);
+  assert.equal(out.targets[0].id, 'win-1');
+  assert.deepEqual(emitted, ['listen', 'idle']);
+  desktop.dispose();
+});
+
+test('inspect 返回控件并要求 id', async () => {
+  const { desktop } = harness();
+  const out = await desktop.handle({ op: 'inspect', id: 'win-1' });
+  assert.equal(out.ok, true);
+  assert.equal(out.controls.length, 4);
+  assert.deepEqual(out.controls[0].actions, ['setValue']);
+
+  const bad = await desktop.handle({ op: 'inspect' });
+  assert.equal(bad.ok, false);
+  desktop.dispose();
+});
+
+test('preview 自然中文产出一次性令牌、摘要与步骤', async () => {
+  const { desktop, emitted } = harness();
+  const out = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '在姓名输入张三，然后点击保存' });
+  assert.equal(out.ok, true);
+  assert.equal(typeof out.ticket, 'string');
+  assert.ok(out.ticket.length >= 8);
+  assert.equal(out.steps.length, 2);
+  assert.deepEqual(out.steps[0], { action: 'setValue', key: 'k-name', name: '姓名', text: '张三' });
+  assert.deepEqual(out.steps[1], { action: 'invoke', key: 'k-save', name: '保存' });
+  assert.match(out.summary, /姓名/);
+  assert.ok(emitted.includes('think'));
+  assert.ok(emitted.includes('wait'));
+  desktop.dispose();
+});
+
+test('preview 手选只要一步且校验控件动作', async () => {
+  const { desktop } = harness();
+  const ok = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-agree', action: 'toggle' });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.steps, [{ action: 'toggle', key: 'k-agree', name: '同意条款' }]);
+
+  const badAction = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'invoke' });
+  assert.equal(badAction.ok, false);
+
+  const badKey = await desktop.handle({ op: 'preview', id: 'win-1', key: 'nope', action: 'invoke' });
+  assert.equal(badKey.ok, false);
+  desktop.dispose();
+});
+
+test('preview 拒绝疑似凭证或危险内容', async () => {
+  const { desktop } = harness();
+  const secret = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '我的密码是 abc123' });
+  assert.equal(secret.ok, false);
+  assert.match(secret.error, /凭证|密码|危险/);
+
+  const danger = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: 'format c:' });
+  assert.equal(danger.ok, false);
+  desktop.dispose();
+});
+
+test('preview 遇到歧义把候选交回，供手选', async () => {
+  const runtime = fakeRuntime();
+  runtime.state.controls = [
+    { key: 'x1', name: '打开', role: 'button', actions: ['invoke'] },
+    { key: 'x2', name: '打开', role: 'button', actions: ['invoke'] },
+  ];
+  const { desktop } = harness({ runtime });
+  const out = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击打开' });
+  assert.equal(out.ok, false);
+  assert.equal(out.ambiguous.length, 2);
+  desktop.dispose();
+});
+
+test('preview 目标已消失时拒绝', async () => {
+  const runtime = fakeRuntime();
+  runtime.state.targets = [];
+  const { desktop } = harness({ runtime });
+  const out = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(out.ok, false);
+  desktop.dispose();
+});
+
+test('apply 必须先有预览', async () => {
+  const { desktop } = harness();
+  const out = await desktop.handle({ op: 'apply', ticket: 'made-up' });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /预览/);
+  desktop.dispose();
+});
+
+test('apply 走系统确认，拒绝时不动执行器', async () => {
+  const { desktop, runtime, confirmed } = harness({ approve: false });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(preview.ok, true);
+  const before = runtime.calls.filter((c) => c.op === 'apply').length;
+
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /取消/);
+  assert.equal(confirmed.length, 1);
+  assert.equal(confirmed[0].title, '自制测试应用');
+  assert.match(confirmed[0].summary, /保存/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, before);
+  desktop.dispose();
+});
+
+test('apply 成功时按顺序执行并逐步核实', async () => {
+  const { desktop, runtime } = harness();
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '在姓名输入张三，然后点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, true);
+  assert.equal(out.verified, true);
+  assert.match(out.detail, /2 步/);
+
+  const applies = runtime.calls.filter((c) => c.op === 'apply');
+  assert.equal(applies.length, 2);
+  assert.equal(applies[0].action, 'setValue');
+  assert.equal(applies[0].text, '张三');
+  assert.equal(applies[1].action, 'invoke');
+  assert.equal(applies[1].key, 'k-save');
+  desktop.dispose();
+});
+
+test('令牌一次性：同一 ticket 第二次被拒', async () => {
+  const { desktop } = harness();
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const first = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(first.ok, true);
+  const second = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(second.ok, false);
+  assert.match(second.error, /预览/);
+  desktop.dispose();
+});
+
+test('令牌限时：超过有效期被拒', async () => {
+  let clock = 1_000;
+  const { desktop } = harness({ now: () => clock });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  clock += TICKET_MS + 1;
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /过期/);
+  desktop.dispose();
+});
+
+test('某一步未核实即停止，不再往下执行', async () => {
+  const runtime = fakeRuntime({
+    apply: (payload) => (payload.key === 'k-name'
+      ? { ok: true, verified: false, detail: '写入未核实' }
+      : { ok: true, verified: true, detail: 'ok' }),
+  });
+  const { desktop, emitted } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '在姓名输入张三，然后点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /未核实/);
+  const applies = runtime.calls.filter((c) => c.op === 'apply');
+  assert.equal(applies.length, 1, '第一步失败后不得继续');
+  assert.ok(emitted.includes('blocked'));
+  desktop.dispose();
+});
+
+test('执行中途目标被替换时停止', async () => {
+  const runtime = fakeRuntime({
+    apply: (payload, state) => {
+      // 第一次写入后目标消失，下一步复核应拦住。
+      state.targets = [];
+      return { ok: true, verified: true, detail: 'ok' };
+    },
+  });
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '在姓名输入张三，然后点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /目标已变化/);
+  desktop.dispose();
+});
+
+test('窗口不在前台时拒绝预览与执行', async () => {
+  const { desktop, runtime } = harness({ active: false });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(preview.ok, false);
+  assert.match(preview.error, /工作台/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('stop 作废令牌并回到 idle', async () => {
+  const { desktop, emitted } = harness();
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const stopped = await desktop.handle({ op: 'stop' });
+  assert.equal(stopped.ok, true);
+  assert.ok(emitted.includes('idle'));
+
+  const after = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(after.ok, false);
+  desktop.dispose();
+});
+
+test('执行器抛错时不自动重试，只报一次失败', async () => {
+  const runtime = fakeRuntime({ throwOn: (payload) => payload.op === 'list' });
+  const { desktop } = harness({ runtime });
+  const out = await desktop.handle({ op: 'list' });
+  assert.equal(out.ok, false);
+  assert.equal(runtime.calls.filter((c) => c.op === 'list').length, 1, '不得自动重试');
+  desktop.dispose();
+});
+
+test('未知操作被拒绝', async () => {
+  const { desktop } = harness();
+  const out = await desktop.handle({ op: 'reboot' });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /未知/);
+  desktop.dispose();
+});
+
+test('dispose 之后不再执行并回到 idle', async () => {
+  const { desktop, emitted } = harness();
+  desktop.dispose();
+  assert.ok(emitted.includes('idle'));
+  const out = await desktop.handle({ op: 'apply', ticket: 'x' });
+  assert.equal(out.ok, false);
+});
+
+test('敏感词检测覆盖凭证与危险指令，但不误伤普通文本', () => {
+  assert.equal(looksSensitive('我的密码是 123'), true);
+  assert.equal(looksSensitive('api_key = abc'), true);
+  assert.equal(looksSensitive('rm -rf /'), true);
+  assert.equal(looksSensitive('张三'), false);
+  assert.equal(looksSensitive('第一行：说明，含标点'), false);
+});
+
+test('手选输入超长与空内容被拒', async () => {
+  const { desktop } = harness();
+  const empty = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '  ' });
+  assert.equal(empty.ok, false);
+
+  const long = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '啊'.repeat(2001) });
+  assert.equal(long.ok, false);
+  desktop.dispose();
+});
+
+test('步数上限与常量一致', () => {
+  assert.equal(MAX_STEPS, 8);
+  assert.equal(TICKET_MS, 60_000);
+});

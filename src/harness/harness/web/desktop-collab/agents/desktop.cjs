@@ -1,0 +1,367 @@
+'use strict';
+
+// 本机桌面执行器（Neral 侧）。负责调用 agents/native/Desktop.exe，并守住
+// 预览令牌、系统确认、每步复核与 stop 这几道关。
+//
+// 约束：只走 stdin/stdout 一行 JSON，用绝对路径启动，过滤环境变量；
+// 不自动重试，不落盘，不外发。真正的窗口操作在 Desktop.exe 里完成。
+
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { createPlanner } = require('./planner.cjs');
+
+const BINARY = 'Desktop.exe';
+const TIMEOUT_MS = 8000;
+const MAX_OUTPUT = 256 * 1024;
+const TICKET_MS = 60_000;
+const MAX_STEPS = 8;
+
+// 单次调用：一条 stdin JSON，读回一条 stdout JSON。
+// 环境只留 SystemRoot/WINDIR，避免把用户的 Path、令牌、代理设置带进子进程。
+function invoke(dir, payload, { timeoutMs = TIMEOUT_MS, onChild } = {}) {
+  return new Promise((resolve, reject) => {
+    const program = path.join(dir, BINARY);
+    const child = spawn(program, [], {
+      cwd: dir,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        WINDIR: process.env.WINDIR || process.env.SystemRoot,
+      },
+    });
+    // 交回句柄，让上层 stop() 能真正终止子进程。
+    if (typeof onChild === 'function') {
+      try { onChild(child); } catch { /* 监听方异常不影响执行 */ }
+    }
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* 已退出 */ }
+      reject(new Error('timeout'));
+    }, timeoutMs);
+    const chunks = [];
+    let size = 0;
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.stdin.on('error', () => {});
+    child.stdout.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT) {
+        try { child.kill(); } catch { /* 已退出 */ }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (size > MAX_OUTPUT) return reject(new Error('output'));
+      if (code !== 0) return reject(new Error('exit'));
+      try {
+        const text = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').trim();
+        if (!text) throw new Error('empty');
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new Error('runtime'));
+      }
+    });
+    child.stdin.end(JSON.stringify(payload) + '\n');
+  });
+}
+
+// 凭证与危险词的本地兜底检查。不依赖外部 guard.py 是否存在。
+const SECRET_HINTS = [
+  /密码|口令|私钥|密钥|令牌|验证码|信用卡|银行卡|身份证|护照号|社保号/,
+  /password|passwd|secret|token|api[\s_-]?key|private[\s_-]?key|otp|cvv|ssn/i,
+];
+const DANGER_HINTS = [
+  // 只拦「写入/点击」会造成的实际风险，不拦读取类描述。
+  /格式化|删除全部|清空磁盘|注册表|计划任务|开机启动|关闭防火墙|卸载/,
+  /rm\s+-rf|del\s+\/[sS]|format\s+[a-zA-Z]:|shutdown|reg\s+add|netsh|powershell\s+-enc/i,
+];
+
+function looksSensitive(text) {
+  const value = String(text || '');
+  return SECRET_HINTS.some((hint) => hint.test(value)) || DANGER_HINTS.some((hint) => hint.test(value));
+}
+
+function fail(error) {
+  return { ok: false, error: String(error) };
+}
+
+function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: nowImpl } = {}) {
+  if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir)) throw new TypeError('dir must be an absolute path');
+  if (typeof confirm !== 'function') throw new TypeError('confirm required');
+  if (typeof active !== 'function') throw new TypeError('active required');
+
+  const planner = createPlanner();
+  const clock = typeof nowImpl === 'function' ? nowImpl : Date.now;
+  const now = () => clock();
+  // 单测注入用；正式调用不传，走真实 Desktop.exe。
+  const send = typeof invokeImpl === 'function'
+    ? invokeImpl
+    : (payload) => invoke(dir, payload, { onChild: (child) => { running = child; } });
+
+  let pending = null; // 待确认的预览：{ticket, id, title, steps, summary, expires}
+  let running = null; // 正在执行的子进程，供 stop 终止
+  let stopped = false;
+  let generation = 0;
+
+  function state(name) {
+    if (typeof emit === 'function') {
+      try { emit(name); } catch { /* 监听方异常不影响执行 */ }
+    }
+  }
+
+  function clearPending() {
+    pending = null;
+    generation += 1;
+  }
+
+  function alive(gen) {
+    return gen === generation && !stopped && active();
+  }
+
+  async function call(payload) {
+    let result;
+    try {
+      result = await send(payload);
+    } finally {
+      // 每次调用结束就松开句柄，避免 stop() 误杀已完成的进程。
+      running = null;
+    }
+    if (!result || result.ok !== true) {
+      throw new Error(String((result && result.error) || '执行器拒绝'));
+    }
+    return result;
+  }
+
+  // 目标必须仍存在且 id/title 一致，才允许据此执行。
+  async function sameTarget(id, title) {
+    const list = await call({ op: 'list' });
+    const targets = Array.isArray(list.targets) ? list.targets : [];
+    return targets.some((item) => item.id === id && (title == null || item.title === title));
+  }
+
+  function normalizeSteps(id, controls, req) {
+    // 手选：只走一步，动作与控件都点名。
+    if (req.key != null || req.action != null) {
+      const { key, action, text } = req;
+      if (typeof key !== 'string' || !key) return fail('请选择控件');
+      if (!['invoke', 'setValue', 'select', 'toggle', 'scrollUp', 'scrollDown'].includes(action)) {
+        return fail('不支持的动作');
+      }
+      const control = controls.find((item) => item.key === key);
+      if (!control) return fail('控件已变化，请重新查看窗口');
+      const actions = Array.isArray(control.actions) ? control.actions : [];
+      if (actions.length > 0 && !actions.includes(action)) return fail('该控件不支持这个动作');
+      const step = { action, key, name: control.name };
+      if (action === 'setValue') {
+        const value = String(text == null ? '' : text);
+        if (!value.trim()) return fail('请输入要写入的内容');
+        if (value.length > 2000) return fail('内容过长');
+        if (looksSensitive(value)) return fail('内容疑似包含密码、凭证或危险指令，已拒绝');
+        step.text = value;
+      }
+      return { ok: true, steps: [step], summary: plannerSummary([step]) };
+    }
+
+    // 自然中文：交给 planner。
+    const planned = planner.plan({ text: req.instruction, controls, target: id });
+    if (!planned.ok) {
+      return {
+        ok: false,
+        error: planned.error,
+        ...(planned.ambiguous ? { ambiguous: planned.ambiguous } : {}),
+      };
+    }
+    return { ok: true, steps: planned.steps, summary: planned.summary };
+  }
+
+  function plannerSummary(steps) {
+    const label = {
+      invoke: '点击', setValue: '输入', select: '选择', toggle: '勾选',
+      scrollUp: '向上滚动', scrollDown: '向下滚动',
+    };
+    return steps
+      .map((step) => {
+        const verb = label[step.action] || step.action;
+        if (step.action === 'setValue') return `${verb}「${step.name}」为「${step.text}」`;
+        if (step.action === 'scrollUp' || step.action === 'scrollDown') return verb;
+        return `${verb}「${step.name}」`;
+      })
+      .join('，然后');
+  }
+
+  async function preview(req) {
+    const id = req.id;
+    if (typeof id !== 'string' || !id) return fail('请先选择窗口');
+    state('think');
+
+    const inspected = await call({ op: 'inspect', id });
+    const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
+    if (controls.length === 0) return fail('这个窗口没有可操作控件');
+
+    const listed = await call({ op: 'list' });
+    const target = (Array.isArray(listed.targets) ? listed.targets : []).find((item) => item.id === id);
+    if (!target) return fail('目标窗口已变化，请重新选择');
+
+    const normalized = normalizeSteps(id, controls, req);
+    if (!normalized.ok) return normalized;
+    if (normalized.steps.length > MAX_STEPS) return fail(`一次最多 ${MAX_STEPS} 步`);
+
+    const ticket = randomUUID();
+    pending = {
+      ticket,
+      id,
+      title: target.title,
+      steps: normalized.steps,
+      summary: normalized.summary,
+      expires: now() + TICKET_MS,
+    };
+    state('wait');
+    return {
+      ok: true,
+      ticket,
+      summary: normalized.summary,
+      steps: normalized.steps.map((step) => ({
+        action: step.action,
+        key: step.key,
+        name: step.name,
+        ...(step.text != null ? { text: step.text } : {}),
+      })),
+    };
+  }
+
+  async function apply(req) {
+    const request = pending;
+    if (!request || typeof req.ticket !== 'string' || req.ticket !== request.ticket) {
+      return fail('请先预览再执行');
+    }
+    const gen = generation;
+    // 令牌一次性：取走即作废，重复提交会被上面拦住。
+    pending = null;
+
+    if (now() >= request.expires) return fail('授权已过期，请重新预览');
+    if (!alive(gen)) return fail('已取消，请重新预览');
+
+    state('wait');
+    let approved = false;
+    try {
+      approved = await confirm({ summary: request.summary, title: request.title });
+    } catch {
+      approved = false;
+    }
+    if (!approved) return fail('已取消');
+    if (now() >= request.expires || !alive(gen)) return fail('授权已失效，请重新预览');
+
+    state('think');
+    const results = [];
+    try {
+      for (const step of request.steps) {
+        if (!alive(gen)) return fail('已停止');
+        // 每步复核目标，防止执行中途窗口被替换。
+        if (!await sameTarget(request.id, request.title)) {
+          return fail('目标已变化，已停止');
+        }
+        if (now() >= request.expires) return fail('授权已过期，已停止');
+
+        const payload = {
+          op: 'apply',
+          id: request.id,
+          key: step.key,
+          action: step.action,
+          ...(step.text != null ? { text: step.text } : {}),
+        };
+        const result = await call(payload);
+        results.push(result);
+        if (result.verified !== true) {
+          state('blocked');
+          return fail(String(result.detail || '这一步未核实，已停止'));
+        }
+      }
+    } finally {
+      running = null;
+    }
+
+    if (!alive(gen)) return fail('已停止');
+    state('done');
+    return {
+      ok: true,
+      verified: true,
+      detail: `已完成 ${results.length} 步：${request.summary}`,
+    };
+  }
+
+  async function handle(req) {
+    if (!req || typeof req !== 'object') return fail('请求无效');
+    stopped = false;
+
+    try {
+      if (req.op === 'stop') {
+        stopped = true;
+        clearPending();
+        if (running) {
+          try { running.kill(); } catch { /* 已退出 */ }
+          running = null;
+        }
+        state('idle');
+        return { ok: true };
+      }
+
+      if (req.op === 'list') {
+        state('listen');
+        const result = await call({ op: 'list' });
+        state('idle');
+        return { ok: true, targets: Array.isArray(result.targets) ? result.targets : [] };
+      }
+
+      if (req.op === 'inspect') {
+        if (typeof req.id !== 'string' || !req.id) return fail('请先选择窗口');
+        state('listen');
+        const result = await call({ op: 'inspect', id: req.id });
+        state('idle');
+        return { ok: true, controls: Array.isArray(result.controls) ? result.controls : [] };
+      }
+
+      if (req.op === 'preview') {
+        if (!active()) return fail('请先回到工作台');
+        return await preview(req);
+      }
+
+      if (req.op === 'apply') {
+        if (!active()) return fail('请先回到工作台');
+        return await apply(req);
+      }
+
+      return fail('未知操作');
+    } catch (error) {
+      state('blocked');
+      const reason = error && error.message;
+      if (reason === 'timeout') return fail('执行器超时，已停止，不会自动重试');
+      return fail('本机操作未完成，请检查目标窗口与内置组件');
+    }
+  }
+
+  function dispose() {
+    stopped = true;
+    clearPending();
+    if (running) {
+      try { running.kill(); } catch { /* 已退出 */ }
+      running = null;
+    }
+    state('idle');
+  }
+
+  return { handle, dispose };
+}
+
+module.exports = {
+  createDesktop,
+  invoke,
+  looksSensitive,
+  BINARY,
+  TICKET_MS,
+  MAX_STEPS,
+};
