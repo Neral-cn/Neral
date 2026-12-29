@@ -5,18 +5,29 @@ const { pathToFileURL } = require('node:url');
 const git = require('./worktrees.cjs');
 const { detectClis, spawnCli } = require('./cli.cjs');
 const { createManager } = require('./sessions.cjs');
+const { createLedger } = require('./ledger.cjs');
+const { createTeam } = require('./team.cjs');
+const { createMailbox } = require('./mailbox.cjs');
+const { createFreefall } = require('./freefall.cjs');
+const { randomUUID } = require('node:crypto');
 
 function createWorkbench(root, icon) {
   const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
   let win, selected, pending = 0, closing = false;
-  const manager = createManager({ root, ...git, spawnCli(options) {
+  let project = null;
+  const team = createTeam({ledger:createLedger(root), context:()=>project, list:()=>manager.list()});
+  const mailbox = createMailbox({handle:(id,payload)=>team.handle(id,payload)});
+  const freefall = createFreefall();
+  const manager = createManager({ root, ...git, mailbox, spawnCli(options) {
     if (closing) throw Error('本地智能体窗口正在退出');
     return spawnCli(options);
   }, emit(event) {
     if (win && !win.isDestroyed() && win.webContents.getURL() === page)
       win.webContents.send('neral:agents:event', event);
   }});
-  function show() {
+  function setContext(next) { project = next || null; }
+  function show(next) {
+    if (next !== undefined) setContext(next);
     if (win) {
       if (win.isMinimized()) win.restore();
       win.show();
@@ -37,7 +48,10 @@ function createWorkbench(root, icon) {
     wc.on('will-navigate', event => event.preventDefault());
     wc.on('will-attach-webview', event => event.preventDefault());
     win.once('ready-to-show', () => win?.show());
-    win.once('closed', () => { win = null; selected = null; });
+    win.once('closed', () => {
+      win = null; selected = null;
+      Promise.resolve(freefall.stop()).catch(()=>{});
+    });
     win.loadURL(page).catch(error => dialog.showErrorBox('本地智能体加载失败',error.message));
   }
 
@@ -65,6 +79,11 @@ function createWorkbench(root, icon) {
         e.senderFrame !== win.webContents.mainFrame || e.senderFrame.url !== page)
       throw Error('仅允许本机智能体窗口调用');
     switch (action) {
+      case 'team': return team.handle('operator', id);
+      case 'freefall':
+        if (!['status','test','stop'].includes(id)) throw Error('未知桌面操作');
+        if (id === 'test' && !win.isFocused()) throw Error('请先聚焦本机工作台');
+        return freefall[id]();
       case 'detect': return detectClis();
       case 'pick': {
         const picker = await dialog.showOpenDialog(win, {title:'选择可信的项目文件夹或 Git 仓库',properties:['openDirectory']});
@@ -77,6 +96,7 @@ function createWorkbench(root, icon) {
       case 'start': {
         const {repo,cli,cols=100,rows=30} = id || {};
         const choice = selected;
+        const projectId = project?.id;
         if (!choice || repo !== choice.repo || !['codex','claude','opencode'].includes(cli))
           throw Error('请先选择本地文件夹和智能体');
         if (choice.mode !== 'worktree' && id.shared !== true) throw Error('请确认使用共享文件夹');
@@ -88,7 +108,18 @@ function createWorkbench(root, icon) {
           const current = await git.inspectFolder(repo);
           if (current.repo !== repo || current.mode !== choice.mode || choice !== selected)
             throw Error('文件夹状态已变化，请重新选择。');
-          return await manager.start({repo,cli,cols,rows,mode:choice.mode});
+          if (projectId !== project?.id) throw Error('项目已切换，请重新启动会话');
+          const session = await manager.start({repo,cli,cols,rows,mode:choice.mode});
+          if (projectId) {
+            try {
+              if (projectId !== project?.id) throw Error('项目已切换，请重新启动会话');
+              await team.handle('operator',{op:'bind',to:session.id,requestId:randomUUID()});
+            } catch (err) {
+              await manager.stop(session.id);
+              throw err;
+            }
+          }
+          return session;
         } finally { pending--; }
       }
     }
@@ -109,10 +140,12 @@ function createWorkbench(root, icon) {
       default: throw Error('未知操作');
     }
   });
-  return { show, async dispose() {
+  return { show, setContext, readDelivery:team.readDelivery, async dispose() {
     closing = true;
     ipcMain.removeHandler('neral:agents');
     await manager.dispose();
+    await mailbox.dispose();
+    await freefall.stop();
   }};
 }
 module.exports = { createWorkbench };

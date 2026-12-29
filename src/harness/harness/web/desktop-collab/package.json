@@ -16,7 +16,7 @@
     "productName": "Neral Collaboration",
     "artifactName": "Neral-Collaboration.exe",
     "asar": true,
-    "asarUnpack": ["node_modules/node-pty/**/*"],
+    "asarUnpack": ["node_modules/node-pty/**/*", "agents/neral-mail.cjs"],
     "compression": "normal",
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
