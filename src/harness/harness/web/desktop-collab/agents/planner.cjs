@@ -34,7 +34,10 @@ const VERBS = Object.freeze([
 ]);
 
 // 多步的分隔词，只认明确的顺序连接词，避免把逗号里的并列名词切开。
-const SEPARATORS = Object.freeze(['，然后', '，再', '然后再', '接着', '随后', '之后', '然后', '再', '；', ';', '，接着']);
+const SEPARATORS = Object.freeze([
+  '，然后', '，再', '然后再', '，接着', '，最后', '，随后',
+  '接着', '随后', '之后', '最后', '然后', '再', '；', ';',
+]);
 
 const MAX_INSTRUCTION = 500;
 const MAX_STEPS = 8;
