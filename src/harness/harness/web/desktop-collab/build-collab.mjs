@@ -232,7 +232,7 @@ function copyPetAssets() {
   if (!fs.existsSync(path.join(source, 'index.html'))) fail('缺少 web/desktop-pet，无法复用餐宠素材');
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(path.join(out, 'renderer'), { recursive: true });
-  for (const name of ['index.html', 'bundle.js', 'preload.cjs']) {
+  for (const name of ['index.html', 'bundle.js', 'preload.cjs', 'drag.cjs']) {
     fs.copyFileSync(path.join(source, name), path.join(out, name));
   }
   fs.copyFileSync(path.join(source, 'renderer', 'ui.css'), path.join(out, 'renderer', 'ui.css'));
