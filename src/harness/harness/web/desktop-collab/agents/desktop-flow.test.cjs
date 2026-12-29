@@ -48,6 +48,18 @@ function buildFixture() {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// 直接调用二进制，验证 desktop.cjs 不转发的可选参数（如 expectedChecked）。
+function binary(request) {
+  const result = spawnSync(BINARY, [], {
+    input: Buffer.from(JSON.stringify(request) + '\n', 'utf8'),
+    windowsHide: true,
+    timeout: 20000,
+  });
+  const text = result.stdout.toString('utf8').trim();
+  assert.ok(text, 'Desktop.exe 没有输出');
+  return JSON.parse(text);
+}
+
 const missing = [
   [fs.existsSync(BINARY), 'native/Desktop.exe'],
   [fs.existsSync(path.join(ROOT, 'desktop.cjs')), 'desktop.cjs'],
@@ -134,9 +146,18 @@ test('端到端：中文复合指令 → preview → 仅自己的测试窗授权
     active = true;
 
     // 3. 中文复合指令 → preview（两步；都选可回读的动作，保证授权后确实能执行）
-    const instruction = toggle && toggle.name
-      ? `勾选${toggle.name}，然后取消勾选${toggle.name}`
-      : null;
+    assert.equal(typeof toggle.checked, 'boolean', 'inspect 应带上 toggle 的 checked');
+    assert.equal(toggle.checked, false, '测试窗开关初始应为未勾选');
+
+    // 复合指令按新契约用「切换…然后切换…」；主干 planner 尚未收录「切换」动词时回退到勾选/取消勾选。
+    let instruction = toggle.name ? `切换${toggle.name}，然后切换${toggle.name}` : null;
+    if (instruction) {
+      const probe = await desktop.handle({ op: 'preview', id: target.id, instruction });
+      if (!probe.ok) {
+        console.log('[flow] planner 暂不支持「切换」动词，回退为勾选/取消勾选：' + probe.error);
+        instruction = `勾选${toggle.name}，然后取消勾选${toggle.name}`;
+      }
+    }
     if (instruction) {
       const preview = await desktop.handle({ op: 'preview', id: target.id, instruction });
       assert.equal(preview.ok, true, preview.error);
@@ -188,6 +209,18 @@ test('端到端：中文复合指令 → preview → 仅自己的测试窗授权
     } else {
       console.log('[flow] 测试窗没有可写控件，跳过 setValue 用例');
     }
+
+    // 7.5 expectedChecked：状态不符时拒绝切换（直接验证二进制契约）
+    const stateBefore = binary({ op: 'inspect', id: target.id }).controls.find(control => control.key === toggle.key);
+    assert.equal(typeof stateBefore.checked, 'boolean');
+    const matched = binary({ op: 'apply', id: target.id, key: toggle.key, action: 'toggle', expectedChecked: stateBefore.checked });
+    assert.equal(matched.ok, true, matched.error);
+    const stale = binary({ op: 'apply', id: target.id, key: toggle.key, action: 'toggle', expectedChecked: stateBefore.checked });
+    assert.equal(stale.ok, false, '状态与预期不符时必须拒绝切换');
+    assert.match(stale.error, /不符/);
+    const restored = binary({ op: 'apply', id: target.id, key: toggle.key, action: 'toggle', expectedChecked: !stateBefore.checked });
+    assert.equal(restored.ok, true, restored.error);
+    assert.equal(restored.verified, true);
 
     // 8. 敏感内容拒绝
     if (setValue) {

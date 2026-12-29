@@ -470,6 +470,8 @@ namespace Neral.Desktop
             public string Role;
             public List<string> Actions = new List<string>();
             public bool IsPassword;
+            // 开关类控件的当前状态；读不到就保持 null（响应里省略该字段）。
+            public bool? Checked;
         }
 
         // 三态：明确 false 才可操作；true 或读取异常都按敏感处理，绝不写入。
@@ -531,7 +533,21 @@ namespace Neral.Desktop
                 if (value != null && !value.Current.IsReadOnly) info.Actions.Add("setValue");
             }
             if (element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) info.Actions.Add("select");
-            if (element.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) info.Actions.Add("toggle");
+            if (element.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
+            {
+                info.Actions.Add("toggle");
+                var toggle = pattern as TogglePattern;
+                if (toggle != null)
+                {
+                    try
+                    {
+                        ToggleState state = toggle.Current.ToggleState;
+                        if (state == ToggleState.On) info.Checked = true;
+                        else if (state == ToggleState.Off) info.Checked = false;
+                    }
+                    catch { info.Checked = null; }
+                }
+            }
             if (element.TryGetCurrentPattern(ScrollPattern.Pattern, out pattern))
             {
                 var scroll = pattern as ScrollPattern;
@@ -582,10 +598,12 @@ namespace Neral.Desktop
             {
                 var actions = new List<object>();
                 foreach (string action in info.Actions) actions.Add(action);
-                controls.Add(new Dictionary<string, object>
+                var entry = new Dictionary<string, object>
                 {
                     { "key", info.Key }, { "name", info.Name }, { "role", info.Role }, { "actions", actions },
-                });
+                };
+                if (info.Checked.HasValue) entry["checked"] = info.Checked.Value;
+                controls.Add(entry);
             }
             return new Dictionary<string, object> { { "ok", true }, { "controls", controls } };
         }
@@ -609,6 +627,13 @@ namespace Neral.Desktop
             if (string.IsNullOrEmpty(id)) return Failure("缺少目标 id");
             if (string.IsNullOrEmpty(key)) return Failure("缺少控件 key");
             if (string.IsNullOrEmpty(action)) return Failure("缺少 action");
+            bool? expectedChecked = null;
+            object expectedRaw;
+            if (request.TryGetValue("expectedChecked", out expectedRaw))
+            {
+                if (!(expectedRaw is bool)) return Failure("expectedChecked 必须是布尔值");
+                expectedChecked = (bool)expectedRaw;
+            }
             if (text != null && text.Length > 2000) return Failure("文本超过 2000 字符");
             if (text != null && text.IndexOf('\0') >= 0) return Failure("文本包含空字符");
 
@@ -662,6 +687,13 @@ namespace Neral.Desktop
                         if (!control.Element.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return Failure("控件不支持 toggle");
                         var toggle = (TogglePattern)pattern;
                         ToggleState before = toggle.Current.ToggleState;
+                        // 可选：先核对当前状态，与预期不符就拒绝切换，避免误改用户设置。
+                        if (expectedChecked.HasValue)
+                        {
+                            bool? current = before == ToggleState.On ? true : before == ToggleState.Off ? false : (bool?)null;
+                            if (current == null) return Failure("无法读取开关当前状态，拒绝切换");
+                            if (current.Value != expectedChecked.Value) return Failure("开关当前状态与预期不符，拒绝切换");
+                        }
                         toggle.Toggle();
                         bool changed = WaitFor(delegate { return toggle.Current.ToggleState != before; }, 10, 30);
                         return changed ? Ok(true, "状态已翻转并回读确认") : Failure("切换后回读状态未变化");
