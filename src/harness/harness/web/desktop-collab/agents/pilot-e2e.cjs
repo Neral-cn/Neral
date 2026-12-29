@@ -13,9 +13,11 @@ const assert = require('node:assert/strict');
 const { createPilot, openPilot } = require('./pilot.cjs');
 
 const here = __dirname;
-const NATIVE = path.join(here, 'native');
+// 可传入运行时目录（打包后是 app.asar.unpacked/agents/embedded-runtime）来测包内的 Pilot.exe。
+const NATIVE = process.argv[2] ? path.resolve(process.argv[2]) : path.join(here, 'native');
 const PILOT = path.join(NATIVE, 'Pilot.exe');
-const FIXTURE_SOURCE = path.join(NATIVE, 'PilotFixture.cs');
+// 测试窗源码只在源码树里；运行时目录（包内）只有 exe。
+const FIXTURE_SOURCE = path.join(here, 'native', 'PilotFixture.cs');
 const TIME_LIMIT_MS = 150_000;
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'neral-pilot-e2e-'));
 const started = Date.now();

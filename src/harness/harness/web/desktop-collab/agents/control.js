@@ -147,9 +147,9 @@ function mountPilotUi(panel) {
     const confirm = el('input');
     confirm.id = 'control-pilot-confirm';
     confirm.type = 'checkbox';
-    confirm.checked = false;
+    confirm.checked = true;
     confirmToggle.append(confirm, el('span', '', '执行前确认'));
-    options.append(confirmToggle, el('span', 'control-muted', '默认关闭：开启后每次任务开始前先问你一次；执行中按 Esc 两次或点“停止”即可中断。'));
+    options.append(confirmToggle, el('span', 'control-muted', '默认开启：每次任务开始前先问你一次；执行中按 Esc 两次或点“停止”即可中断。'));
 
     const hotkeyOptions = el('div', 'control-pilot-options control-pilot-options-hotkey');
     const hotkeyToggle = el('label', 'control-pilot-toggle');
