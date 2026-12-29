@@ -62,8 +62,9 @@ const ENV_ALLOW = ['SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATHEXT', 
   'PUBLIC', 'ALLUSERSPROFILE', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
   'LANG', 'LC_ALL', 'TERM', 'COLORTERM', 'NO_COLOR'];
 const PROXY_VARS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY'];
-// P1 邮箱专用键：值均为宿主生成（管道路径 + 随机会话凭据），不含任何宿主机密。
-const ENV_MAILBOX = ['NERAL_AGENT_PIPE', 'NERAL_AGENT_CRED'];
+// P1 邮箱专用键：值均为宿主生成（管道路径 + 随机会话凭据 + 助手工具路径），
+// 不含任何宿主机密。NERAL_MAIL 是 NERAL_AGENT_MAIL 的短别名，两者等价。
+const ENV_MAILBOX = ['NERAL_AGENT_PIPE', 'NERAL_AGENT_CRED', 'NERAL_MAIL'];
 
 function cliEnvironment(env, extra) {
   const clean = {};
@@ -165,7 +166,9 @@ function spawnCli({ cli, cwd, cols, rows, mailboxEnv } = {}, options = {}) {
   const clean = cliEnvironment(env, mailboxEnv);
   // P1：把受限消息工具的磁盘路径放进环境，供 CLI 的工具执行机制调用。
   // 与凭据一样只进入本进程 env；值是宿主生成的本地路径，无秘密。
+  // NERAL_AGENT_MAIL 与短别名 NERAL_MAIL 同时注入，CLI 可用任一键名。
   clean.NERAL_AGENT_MAIL = mailToolPath();
+  clean.NERAL_MAIL = clean.NERAL_AGENT_MAIL;
   return pty.spawn(target.file, target.args, {
     name: 'xterm-256color', cwd, cols: width, rows: height,
     env: clean, useConpty: true, useConptyDll: true,
