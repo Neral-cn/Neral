@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { routeProjectId, validateContext } = require('./agents/project-context.cjs');
 
 const APP_NAME = 'Neral Collaboration';
 app.setName(APP_NAME);
@@ -99,10 +100,24 @@ let setupBusy = false;
 let setupCompleted = false;
 let stopping = false;
 let localAgents;
-function openAgents() {
-  if (silent || stopping) return;
+// 最近一次可信的项目快照：只保存当前路由项目，导航离开或换项目即清空。
+let agentsContext = null;
+
+// 快捷键/启动参数打开时沿用手头快照，但必须与当前窗口路由项目一致，否则按无项目处理。
+function contextForWindow() {
+  if (!win || win.isDestroyed()) return null;
+  const id = routeProjectId(win.webContents.mainFrame?.url || '');
+  return id && agentsContext && agentsContext.id === id ? agentsContext : null;
+}
+
+function openAgents(context) {
+  if (silent || stopping) return false;
   localAgents ??= require('./agents/window.cjs').createWorkbench(path.join(dataDir,'agents'), iconPath());
-  localAgents.show();
+  const next = context === undefined ? contextForWindow() : context;
+  localAgents.show(next);
+  // 窗口实现可能尚未支持 setContext；缺失时只做展示，不影响打开。
+  if (typeof localAgents.setContext === 'function') localAgents.setContext(next);
+  return true;
 }
 
 function installAgentsShortcut(window) {
@@ -320,14 +335,33 @@ ipcMain.handle('neral:network', async (event, action) => {
   return network.request(action);
 });
 
-ipcMain.handle('neral:open-agents', (event) => {
+ipcMain.handle('neral:open-agents', (event, context) => {
   const contents = win?.webContents;
   if (!contents || stopping || silent || event.sender !== contents ||
       !event.senderFrame || event.senderFrame !== contents.mainFrame) return false;
   const page = new URL(event.senderFrame.url);
   if (![localUrl, workbenchUrl()].some(url => new URL(url).origin === page.origin) ||
       !/^#\/p\/[^/]+/.test(page.hash)) return false;
-  openAgents();
+  // 载荷必须形状合法，且项目 id 与当前路由一致；否则拒绝，不静默换成别的项目。
+  const checked = validateContext(context === undefined ? null : context);
+  if (!checked.ok) return false;
+  if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
+  agentsContext = checked.value;
+  return openAgents(checked.value);
+});
+
+// 项目数据更新只替换快照，不主动弹窗；清空（null）用于退项目、退出登录或导航离开。
+ipcMain.handle('neral:agents-context', (event, context) => {
+  const contents = win?.webContents;
+  if (!contents || stopping || silent || event.sender !== contents ||
+      !event.senderFrame || event.senderFrame !== contents.mainFrame) return false;
+  const page = new URL(event.senderFrame.url);
+  if (![localUrl, workbenchUrl()].some(url => new URL(url).origin === page.origin)) return false;
+  const checked = validateContext(context);
+  if (!checked.ok) return false;
+  if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
+  agentsContext = checked.value;
+  if (localAgents && typeof localAgents.setContext === 'function') localAgents.setContext(checked.value);
   return true;
 });
 
@@ -364,6 +398,8 @@ async function openWorkbench() {
   });
   Menu.setApplicationMenu(null);
   installAgentsShortcut(win);
+  // 整页导航后旧快照不再对应当前路由，等渲染层重新上报；快捷键读不到匹配项目时按无项目打开。
+  win.webContents.on('did-navigate', () => { agentsContext = null; });
   installWindowSecurity(win.webContents, targetOrigin);
   win.once('ready-to-show', () => {
     if (!silent) win.show();
@@ -383,6 +419,7 @@ async function openWorkbench() {
   });
   win.on('closed', () => {
     win = null;
+    agentsContext = null;
     if (!silent && !stopping) app.quit();
   });
   try {
