@@ -8,10 +8,11 @@
   <link rel="stylesheet" href="../dist/agents-base.css">
   <link rel="stylesheet" href="./xterm.css">
   <link rel="stylesheet" href="./ui.css">
+  <link rel="stylesheet" href="./team.css">
 </head>
 <body class="ag-app is-empty">
   <aside>
-    <header><img src="../dist/neral-horizontal-ink.svg" alt="Neral"></header>
+    <header><img src="../dist/neral-horizontal-ink.svg" alt="Neral"><button type="button" id="team-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="team-panel">协作</button></header>
     <section id="empty">
       <h1>多智能体工作台</h1>
     </section>
@@ -50,6 +51,79 @@
     </section>
   </main>
   <footer id="ag-git" role="status"></footer>
+  <dialog id="team-panel" aria-labelledby="team-title">
+    <div class="team-head">
+      <h2 id="team-title">智能体协作</h2>
+      <span class="team-muted" id="team-unread" hidden></span>
+      <span class="team-muted" id="team-summary"></span>
+      <div class="team-actions">
+        <button type="button" id="team-refresh">刷新</button>
+        <button type="button" id="team-close" data-team-close>关闭</button>
+      </div>
+    </div>
+    <div class="team-tabs" role="tablist" aria-label="协作视图">
+      <button type="button" role="tab" data-tab="sessions" aria-selected="true" class="is-active">会话</button>
+      <button type="button" role="tab" data-tab="delegate" aria-selected="false">委派</button>
+      <button type="button" role="tab" data-tab="messages" aria-selected="false">消息</button>
+      <button type="button" role="tab" data-tab="freefall" aria-selected="false">Freefall</button>
+    </div>
+    <div class="team-body">
+      <p class="team-error" id="team-error" role="alert" hidden></p>
+      <section class="team-section" data-view="sessions">
+        <h3>会话</h3>
+        <div id="team-sessions"></div>
+      </section>
+      <section class="team-section" data-view="delegate" hidden>
+        <h3>委派</h3>
+        <div id="team-tasks"></div>
+        <div class="team-card">
+          <label for="team-task">任务</label>
+          <select id="team-task" name="taskId"></select>
+          <input type="hidden" id="team-rev" name="rev" value="">
+          <label for="team-delegate-to">委派给</label>
+          <select id="team-delegate-to" name="to"></select>
+          <label for="team-delegate-text">说明</label>
+          <textarea id="team-delegate-text" name="text" rows="3" maxlength="4000" placeholder="要做什么、验收标准"></textarea>
+          <div class="team-actions">
+            <button type="button" class="team-primary" id="team-delegate" data-action="delegate">委派</button>
+          </div>
+        </div>
+        <div id="team-jobs"></div>
+      </section>
+      <section class="team-section" data-view="messages" hidden>
+        <h3>消息</h3>
+        <div id="team-messages"></div>
+        <div class="team-card">
+          <label for="team-send-to">收件人</label>
+          <select id="team-send-to" name="to"></select>
+          <input type="hidden" id="team-reply-to" name="replyTo" value="">
+          <p class="team-muted" id="team-reply-note" hidden></p>
+          <label for="team-send-text">正文</label>
+          <textarea id="team-send-text" name="text" rows="3" maxlength="4000" placeholder="消息只进入对方收件箱，不会写入终端"></textarea>
+          <div class="team-actions">
+            <button type="button" id="team-reply-cancel" data-action="reply-cancel" hidden>取消回复</button>
+            <button type="button" class="team-primary" id="team-send" data-action="send">发送</button>
+          </div>
+        </div>
+      </section>
+      <section class="team-section" data-view="freefall" hidden>
+        <h3>Freefall 接入自检</h3>
+        <p class="team-muted">只在点击时运行：dry-run 握手与专用窗口滚动自检，不读屏、不发送真实输入。</p>
+        <div class="team-card" data-freefall>
+          <div class="team-row">
+            <strong>状态</strong>
+            <span class="team-muted" id="team-ff-state">未探测</span>
+          </div>
+          <p class="team-text" id="team-ff-detail"></p>
+          <div class="team-actions">
+            <button type="button" data-action="freefall-status">探测状态</button>
+            <button type="button" class="team-primary" data-action="freefall-test">开始自检</button>
+            <button type="button" data-action="freefall-stop">停止</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </dialog>
   <div class="ag-toast" id="toast" role="status" hidden></div>
   <script src="./bundle.js"></script>
 </body>
