@@ -75,6 +75,24 @@ Iroh 可以借助中继建立连接，随后走直连，也可以通过中继转
 - **暂时离线。** 退出主机程序会停止协作服务。再次打开同一台主机上的程序，使用原账号和原数据目录继续工作。Windows 协作版默认数据目录为 `%APPDATA%\Neral Collaboration\data`。
 - **撤销共享。** 退出程序后私网转发规则仍可能保留。若不再共享，请先在团队组网面板点击「停止共享」，再退出主机。自行配置的外部转发规则由原工具管理。
 
+### 可选 · 桌面智能操作（悬浮球）
+
+打开协作版后，屏幕上方中央会出现一颗六芒星指针小圆球。它和普通窗口分开绘制，透明区域点击穿透，只有球和展开后的输入条会接收点击。
+
+1. **发起指令。** 点击球展开输入条，输入一句话后回车；或按住右侧麦克风按钮说话，松开后识别并开始执行。Esc 或点别处收起。
+2. **配置看图模型。** 新建 `%APPDATA%\Neral Collaboration\data\agents\pilot.json`：
+
+   ~~~json
+   {"baseUrl":"https://api.openai.com/v1","apiKey":"你的密钥","model":"模型名"}
+   ~~~
+
+   OpenAI 兼容接口的 `baseUrl` 填到 `/v1`；Anthropic 兼容接口填站点根地址。也可以改用环境变量 `NERAL_PILOT_BASE_URL`、`NERAL_PILOT_API_KEY`、`NERAL_PILOT_MODEL`。模型必须能看图。未配置时界面显示「未配置模型 API」，不会伪造执行结果。本版用 DeepSeek V4.1 flash 1214（PPIO）实测：看截图后定位并点击按钮、点击输入框并输入文本均完成。
+3. **执行方式。** 程序截取整个屏幕 → 把截图和你的话发给模型 → 按模型给出的动作行真实移动鼠标、点击、拖拽、滚动、输入或按键 → 再截屏，直到模型说完成或达到 12 步上限。点击、输入前会先判断是否有人接管。
+4. **中途停止。** 「执行前确认」默认开启，每次任务开始前只问一次；执行中按 Esc 两次、点悬浮球上的停止按钮、或自己按任意键/点任意位置，都会立即中断，之前的操作不会撤回。
+5. **已知边界。** 屏幕截图会包含当时屏幕上的全部内容，只把截图发给你信任的模型服务。模型可能看错或误解，只在不涉及真实交易、可撤销的测试数据上演示，并亲自核对结果。执行器按物理像素换算坐标，Windows 显示缩放（如 150%）下截图与点击位置一致。
+
+<a id="build-desktop"></a>
+
 ## 1. 部署 Harness 主机
 
 准备 Windows x64、Git、Node.js 24.22.1 x64 和 npm 11。首次下载依赖和 Electron 需要联网。以下使用 PowerShell，各节从仓库根目录开始。
@@ -98,7 +116,7 @@ node desktop/node_modules/electron/install.js
 node desktop-collab/build-collab.mjs --workspace-release
 ~~~
 
-输出为 `web/desktop-collab/out-workspace-时间戳/Neral-Collaboration.exe`。只生成内置服务和静态资源时，最后一步改用 `--no-pack`。仅部署网页服务可参考[自托管指南](src/harness/harness/web/selfhosted/README.md)，其中的相对路径从 `src/harness` 开始。
+输出为 `web/desktop-collab/out-workspace-时间戳/Neral-Collaboration.exe`。只生成内置服务和静态资源时，最后一步改用 `--no-pack`。打包过程会用系统自带的 .NET Framework `csc` 编译 `Target / Desktop / Voice / Pilot` 四个本机执行器并放进内嵌运行时，不需要另装 .NET SDK。仅部署网页服务可参考[自托管指南](src/harness/harness/web/selfhosted/README.md)，其中的相对路径从 `src/harness` 开始。
 
 1. 启动协作版，初始化管理员并登录，创建或打开项目。保持主机在线。
 2. 主机安装并登录 [Tailscale](https://tailscale.com/download/windows)，进入「设置 → 团队组网 → 一键配置组网」。按提示启用 MagicDNS 和 HTTPS Certificates，等待显示「私网已连接」。证书域名会进入公开日志，请避免使用敏感设备名。
