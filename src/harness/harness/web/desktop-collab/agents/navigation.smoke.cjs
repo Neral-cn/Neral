@@ -70,6 +70,14 @@ async function test(win) {
   assert.equal((await view()).project?.id,id);
   const context = {id,name:'QA',tasks:[{id:'sample',title:'测试',rev:2,state:'running',acceptance:'通过'}]};
   assert.ok(await js('window.neralDesktop.setAgentsContext('+JSON.stringify(context)+')'));
+  await team.executeJavaScript('document.querySelector("#team-toggle").click()');
+  await team.executeJavaScript('document.querySelector("#team-panel [data-tab=delegate]").click()');
+  for (let i=0;i<40;i++) {
+    if(await team.executeJavaScript('document.querySelector("#team-panel").innerText.includes("完成检查")')) break;
+    await wait(100);
+  }
+  assert.ok(await team.executeJavaScript('document.querySelector("#team-panel").open && document.querySelector("#team-panel").innerText.includes("完成检查")'));
+  await team.executeJavaScript('document.querySelector("#team-close").click()');
   const read = rev => js('window.neralDesktop.readDelivery('+JSON.stringify(id)+',"sample",'+rev+')',true);
   let prompts = 0;
   dialog.showMessageBox = async () => ({response:++prompts===1?1:0});
