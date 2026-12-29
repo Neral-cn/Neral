@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { MAX_TASKS, TASK_STATES, validateContext, routeProjectId } = require('./project-context.cjs');
+const { LIMITS, MAX_TASKS, TASK_STATES, validateContext, routeProjectId } = require('./project-context.cjs');
 
 const task = (extra = {}) => ({
   id: 'tsk_1', title: '整理调研提纲', rev: 3, state: 'running', acceptance: '覆盖五个访谈对象', ...extra,
@@ -68,8 +68,6 @@ test('拒绝非对象与非法 id/name', () => {
     context({ id: 7 }),
     context({ name: '' }),
     context({ name: '   ' }),
-    context({ name: 'a\nb' }),
-    context({ name: 'x'.repeat(201) }),
     context({ name: null }),
   ];
   for (const value of bad) assert.equal(validateContext(value).ok, false, JSON.stringify(value));
@@ -92,17 +90,48 @@ test('任务字段按现有枚举与数字 rev 校验', () => {
     task({ id: '' }),
     task({ id: 'a b' }),
     task({ title: '' }),
-    task({ title: 'a\u0000b' }),
-    task({ title: 'x'.repeat(301) }),
     task({ acceptance: 5 }),
-    task({ acceptance: 'x'.repeat(2001) }),
-    task({ acceptance: 'ok\ninjected' }),
   ];
   for (const badTask of bad) {
     const result = validateContext(context({ tasks: [badTask] }));
     assert.equal(result.ok, false, JSON.stringify(badTask));
     assert.equal(result.reason, 'context_task_invalid');
   }
+});
+
+test('验收标准允许多行与制表符，空值与超长都不造成拒绝', () => {
+  const source = '1. 覆盖五个访谈对象\r\n2. 每份记录含\t时间与来源\n\n3. 结论可复核';
+  const result = validateContext(context({ tasks: [task({ acceptance: source })] }));
+  assert.equal(result.ok, true, result.reason);
+  const acceptance = result.value.tasks[0].acceptance;
+  assert.equal(acceptance, '1. 覆盖五个访谈对象\n2. 每份记录含\t时间与来源\n\n3. 结论可复核');
+  assert.equal(acceptance.includes('\r'), false, 'CRLF 统一成 LF');
+  assert.ok(acceptance.includes('\t'), '保留制表符');
+  assert.equal(acceptance.split('\n').length, 4, '保留空行与换行');
+
+  // 服务端 tasks.acceptance 为 NOT NULL DEFAULT ''，空串与缺失都是正常值。
+  for (const empty of ['', null, undefined]) {
+    const value = validateContext(context({ tasks: [task({ acceptance: empty })] }));
+    assert.equal(value.ok, true, String(empty));
+    assert.equal(value.value.tasks[0].acceptance, '');
+  }
+
+  // 其它控制字符直接去掉，不让整个项目失效。
+  const dirty = validateContext(context({ tasks: [task({ acceptance: '第一行\u0000\u0007第二行' })] }));
+  assert.equal(dirty.ok, true);
+  assert.equal(dirty.value.tasks[0].acceptance, '第一行第二行');
+
+  // 超出上限只截断。
+  const long = validateContext(context({ tasks: [task({ acceptance: 'x'.repeat(LIMITS.acceptance + 500) })] }));
+  assert.equal(long.ok, true);
+  assert.equal(long.value.tasks[0].acceptance.length, LIMITS.acceptance);
+
+  // 标题与项目名里的换行、制表符折成空格；超长同样只截断。
+  const tidy = validateContext(context({ name: '客户\n调研\t报告', tasks: [task({ title: '第一行\n第二行' })] }));
+  assert.equal(tidy.value.name, '客户 调研 报告');
+  assert.equal(tidy.value.tasks[0].title, '第一行 第二行');
+  assert.equal(validateContext(context({ name: 'x'.repeat(LIMITS.name + 1) })).value.name.length, LIMITS.name);
+  assert.equal(validateContext(context({ tasks: [task({ title: 'x'.repeat(LIMITS.title + 1) })] })).value.tasks[0].title.length, LIMITS.title);
 });
 
 test('任务数量上限与重复 id', () => {
