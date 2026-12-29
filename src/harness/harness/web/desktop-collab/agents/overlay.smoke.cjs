@@ -23,7 +23,7 @@ app.on('window-all-closed', () => {});
 for (const key of Object.keys(process.env)) if (key.startsWith('NERAL_PILOT_')) delete process.env[key];
 
 const archive = process.argv.find((arg) => arg.endsWith('app.asar'));
-const entry = archive ? path.join(archive, 'agents', 'window.cjs') : path.join(__dirname, 'window.cjs');
+const entry = archive ? path.join(path.resolve(archive), 'agents', 'window.cjs') : path.join(__dirname, 'window.cjs');
 
 (async () => {
   await app.whenReady();
