@@ -236,8 +236,12 @@ namespace NeralVoice
         [STAThread]
         private static void Main()
         {
-            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
-            TextWriter stdout = Console.Out;
+            // 显式 UTF-8 输出流：Console.Out 的编码受控制台代码页影响，
+            // winexe 无控制台时默认非 UTF8 会把中文写成替换符。
+            var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false))
+            {
+                AutoFlush = false,
+            };
 
             var state = new VoiceState(); // 引擎惰性建在 start/recognize
 
@@ -252,12 +256,12 @@ namespace NeralVoice
                 string response;
                 Dictionary<string, object> request;
                 try { request = ParseJson(trimmed) as Dictionary<string, object>; }
-                catch { stdout.WriteLine("{\"ok\":false,\"error\":\"request_invalid\"}"); stdout.Flush(); continue; }
-                if (request == null) { stdout.WriteLine("{\"ok\":false,\"error\":\"request_not_object\"}"); stdout.Flush(); continue; }
+                catch { Emit(stdout, "{\"ok\":false,\"error\":\"request_invalid\"}"); continue; }
+                if (request == null) { Emit(stdout, "{\"ok\":false,\"error\":\"request_not_object\"}"); continue; }
 
                 object opObj;
                 string op = request.TryGetValue("op", out opObj) ? opObj as string : null;
-                if (string.IsNullOrEmpty(op)) { stdout.WriteLine("{\"ok\":false,\"error\":\"op_required\"}"); stdout.Flush(); continue; }
+                if (string.IsNullOrEmpty(op)) { Emit(stdout, "{\"ok\":false,\"error\":\"op_required\"}"); continue; }
 
                 try
                 {
@@ -270,14 +274,23 @@ namespace NeralVoice
                     response = JsonObject("ok", "false", "error", JsonString(safe));
                     if (state.Listening) state.StopListen();
                 }
-                stdout.WriteLine(response);
-                stdout.Flush();
+                Emit(stdout, response);
             }
 
             // EOF 收尾：停识别、关引擎（麦克风随引擎释放）。
             if (state.Listening) state.StopListen();
             try { if (state.Engine != null) state.Engine.Dispose(); } catch { }
+            stdout.Flush();
             Environment.Exit(0);
+        }
+
+        private static void Emit(StreamWriter stdout, string response)
+        {
+            lock (stdout)
+            {
+                stdout.WriteLine(response);
+                stdout.Flush();
+            }
         }
 
         private static string Handle(string op, Dictionary<string, object> request, VoiceState state)
@@ -296,7 +309,28 @@ namespace NeralVoice
                 state.RecognizedText = null;
                 state.Confidence = 0;
                 state.GotResult = false;
-                state.Engine.RecognizeAsync(RecognizeMode.Single); // 麦克风此刻才打开
+                // mic:false 为禁麦模式：不设音频输入、不启动识别，仅进入
+                // listening 状态机（finish 将返回 no_speech，cancel 正常）。
+                // 自动化测试验证 start/cancel/finish 生命周期，绝不打开麦克风
+                //（引擎无输入时 RecognizeAsync 会抛错，因此跳过采集启动）。
+                object micObj;
+                bool mic = !request.TryGetValue("mic", out micObj) || !(micObj is bool) || (bool)micObj;
+                if (mic)
+                {
+                    state.Engine.RecognizeAsync(RecognizeMode.Single); // 麦克风此刻才打开
+                }
+                else
+                {
+                    state.Engine.SetInputToNull(); // 显式清输入：麦克风保持关闭
+                    // 无输入模式：立刻置结果事件，finish 走 no_speech 语义。
+                    state.GotResult = false;
+                    state.ResultArrived.Set();
+                }
+                // grammar:'commands' 加载本地指令词表（常用中文指令短语），
+                // 词语法对受限短语集的置信度显著高于自由听写——产品阈值不变。
+                object grammarObj;
+                string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
+                if (grammarName == "commands") LoadCommandsGrammar(state.Engine, true);
                 state.Listening = true;
                 if (state.TimeoutTimer != null) state.TimeoutTimer.Dispose();
                 VoiceState captured = state;
@@ -354,6 +388,10 @@ namespace NeralVoice
                 VoiceState wavState = BuildEngine(false);
                 try
                 {
+                    // grammar:'commands' 指令词表（与麦克风路径同一词表）。
+                    object grammarObj;
+                    string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
+                    if (grammarName == "commands") LoadCommandsGrammar(wavState.Engine, false);
                     wavState.Engine.SetInputToWaveFile(wav);
                     // 同步识别：带总超时（WAV 不会有实时拖长）。
                     RecognitionResult result = wavState.Engine.Recognize(TimeSpan.FromMilliseconds(20000));
@@ -372,6 +410,31 @@ namespace NeralVoice
             }
 
             return "{\"ok\":false,\"error\":\"op_unknown\"}";
+        }
+
+        // 本地指令词表：常用中文指令短语（受词语法）。对短指令的置信度显著
+        // 高于自由听写（候选空间小），产品阈值 MinConfidence 保持不变。
+        // choices 语义上等价于「用户可能说的指令」，不含任何系统命令。
+        private static void LoadCommandsGrammar(SpeechRecognitionEngine engine, bool replaceDictation)
+        {
+            var choices = new Choices(new string[]
+            {
+                "开始", "停止", "暂停", "取消", "确认", "返回",
+                "开始检查", "检查任务", "任务进度", "查看进度", "打开菜单", "关闭菜单",
+                "新建会话", "绑定任务", "跑检查", "暂停全部", "日常模式", "工作模式",
+                "你好，开始检查任务进度", "停止全部", "继续", "重来"
+            });
+            var builder = new GrammarBuilder();
+            builder.Culture = engine.RecognizerInfo.Culture;
+            builder.Append(choices);
+            var grammar = new Grammar(builder);
+            grammar.Name = "commands";
+            if (replaceDictation)
+            {
+                // 麦克风指令模式：卸载听写，只保留词表（指令通道语义）。
+                try { engine.UnloadAllGrammars(); } catch { }
+            }
+            engine.LoadGrammar(grammar);
         }
     }
 }

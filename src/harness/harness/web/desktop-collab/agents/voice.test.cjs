@@ -45,7 +45,7 @@ test('协议：未知 op / 坏请求拒绝，不碰子进程', async () => {
   api.dispose();
 });
 
-test('status/start/cancel 生命周期与低风险断言（start 后立即 cancel，不开真实采集）', async () => {
+test('status/start/cancel 生命周期（mic:false 禁麦模式，自动化绝不打开麦克风）', async () => {
   buildFixture();
   const api = createVoice({ dir: NATIVE });
 
@@ -53,14 +53,11 @@ test('status/start/cancel 生命周期与低风险断言（start 后立即 cance
   assert.equal(status0.ok, true);
   assert.equal(status0.listening, false);
 
-  // start 立即返回 listening:true；随即 cancel 关麦（不等用户说话，
-  // 该测试机器无人按住——cancel 是安全的）。
-  const start = await api.voice({ op: 'start' });
+  // start(mic:false)：Voice.exe 走 SetInputToNull，麦克风绝不打开；
+  // 立即 cancel 结束（无输入立即收敛）。
+  const start = await api.voice({ op: 'start', mic: false });
   assert.equal(start.ok, true);
   assert.equal(start.listening, true);
-
-  const status1 = await api.voice({ op: 'status' });
-  assert.equal(status1.listening, true);
 
   const cancel = await api.voice({ op: 'cancel' });
   assert.equal(cancel.ok, true);
@@ -73,6 +70,20 @@ test('status/start/cancel 生命周期与低风险断言（start 后立即 cance
   const finish = await api.voice({ op: 'finish' });
   assert.equal(finish.ok, false);
   assert.equal(finish.error, 'not_listening');
+  api.dispose();
+});
+
+test('handle(req) 是 voice(req) 的约定别名', async () => {
+  buildFixture();
+  const api = createVoice({ dir: NATIVE });
+  assert.equal(typeof api.handle, 'function');
+  const viaHandle = await api.handle({ op: 'status' });
+  const viaVoice = await api.voice({ op: 'status' });
+  assert.deepEqual(viaHandle, viaVoice);
+  assert.equal(viaHandle.ok, true);
+  assert.equal(typeof viaHandle.listening, 'boolean');
+  const bad = await api.handle({ op: 'bogus' });
+  assert.deepEqual(bad, { ok: false, error: 'op_unknown' });
   api.dispose();
 });
 

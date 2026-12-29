@@ -95,20 +95,28 @@ function createVoice({ dir } = {}) {
   }
 
   return {
+    // 约定接口别名：统一入口 window.neralAgents.desktop(req) 风格下，
+    // handle(req) 与 voice(req) 等价（语音通道）。
+    handle(req) {
+      return this.voice(req);
+    },
+
     // window.neralAgents.voice(req) -> Promise<{ok,text?,error?}>
     async voice(req) {
       if (!req || typeof req !== 'object' || Array.isArray(req)) return { ok: false, error: 'request_invalid' };
       const { op } = req;
       if (typeof op !== 'string' || !OPS.has(op)) return { ok: false, error: 'op_unknown' };
-      return request(JSON.stringify({ op }));
+      // mic:false 禁麦模式（测试）与 grammar:'commands' 指令词表透传给子进程；
+      // 阈值固定在子进程内，调用方不可调低。
+      return request(JSON.stringify({ op, mic: req.mic, grammar: req.grammar }));
     },
 
     // WAV 离线识别（测试路径）：不经 window.neralAgents 暴露给用户流程，
     // 供 voice.test.cjs / voice-test.cjs 用合成语音做闭环测试，不碰麦克风。
-    async recognizeWav(wavPath) {
+    async recognizeWav(wavPath, options = {}) {
       if (typeof wavPath !== 'string' || !path.isAbsolute(wavPath)) return { ok: false, error: 'wav_path_invalid' };
       if (!fs.existsSync(wavPath)) return { ok: false, error: 'wav_missing' };
-      return request(JSON.stringify({ op: 'recognize', wav: wavPath }));
+      return request(JSON.stringify({ op: 'recognize', wav: wavPath, grammar: options.grammar }));
     },
 
     dispose() {
