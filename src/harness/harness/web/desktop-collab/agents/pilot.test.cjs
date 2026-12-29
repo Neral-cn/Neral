@@ -230,7 +230,31 @@ test('确认只做一次，后续步骤不再打扰', async () => {
   const { pilot, confirmed } = harness({ provider });
   const out = await pilot.handle({ op: 'run', instruction: '点两下' });
   assert.equal(out.ok, true);
-  assert.equal(confirmed.length, 1);
+  // 每步都要确认：两步写操作就是两次。
+  assert.equal(confirmed.length, 2);
+  assert.match(confirmed[0].summary, /点击/);
+  assert.match(confirmed[1].summary, /点击/);
+  pilot.dispose();
+});
+
+test('中途拒绝确认即停止，后续步骤不执行也不重试', async () => {
+  const runtime = fakeRuntime();
+  const provider = scriptedProvider(['click 1 1\nclick 2 2\nclick 3 3']);
+  let asked = 0;
+  const pilot = createPilot({
+    dir: DIR,
+    // 只有第一步放行，第二步起拒绝。
+    confirm: async () => { asked += 1; return asked === 1; },
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+
+  const out = await pilot.handle({ op: 'run', instruction: '点三下' });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /取消/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'click').length, 1, '拒绝后不再执行');
+  assert.equal(asked, 2, '被拒绝一次后即停止，不再询问');
   pilot.dispose();
 });
 
@@ -308,4 +332,97 @@ test('envProvider 缺任一变量即视为未配置', () => {
   assert.equal(openai.name, 'openai');
   const anthropic = envProvider({ NERAL_PILOT_BASE_URL: 'http://x', NERAL_PILOT_API_KEY: 'k', NERAL_PILOT_MODEL: 'claude-3' });
   assert.equal(anthropic.name, 'anthropic');
+});
+
+// ---- 事件对象 ----
+
+test('emit 同时收到状态字符串与事件对象', async () => {
+  const runtime = fakeRuntime();
+  const seen = [];
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async () => true,
+    emit: (payload) => seen.push(payload),
+    provider: scriptedProvider(['click 10 20', 'done "好了"']),
+    invoke: runtime.invoke,
+  });
+
+  const out = await pilot.handle({ op: 'run', instruction: '点一下' });
+  assert.equal(out.ok, true);
+
+  const strings = seen.filter((item) => typeof item === 'string');
+  const events = seen.filter((item) => item && typeof item === 'object');
+
+  // 状态字符串照旧。
+  assert.ok(strings.includes('listen'));
+  assert.ok(strings.includes('think'));
+  assert.ok(strings.includes('done'));
+
+  // 事件对象带 type 与 step，阶段覆盖一轮完整循环。
+  for (const item of events) {
+    assert.equal(item.type, 'pilot');
+    assert.equal(typeof item.step, 'number');
+  }
+  const phases = events.map((item) => item.phase);
+  for (const phase of ['start', 'screenshot', 'thinking', 'action', 'result', 'done']) {
+    assert.ok(phases.includes(phase), '缺少阶段 ' + phase);
+  }
+
+  const action = events.find((item) => item.phase === 'action');
+  assert.equal(action.action, 'click');
+  assert.match(action.detail, /点击/);
+  // 坐标用换算后的屏幕像素。
+  assert.match(action.detail, /20, 40/);
+  pilot.dispose();
+});
+
+test('执行失败发 error 事件，stop 发 stopped 事件', async () => {
+  const runtime = fakeRuntime({ rejectOn: (payload) => payload.op === 'click' });
+  const seen = [];
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async () => true,
+    emit: (payload) => seen.push(payload),
+    provider: scriptedProvider(['click 1 1']),
+    invoke: runtime.invoke,
+  });
+  const out = await pilot.handle({ op: 'run', instruction: '点' });
+  assert.equal(out.ok, false);
+  const phases = seen.filter((i) => i && typeof i === 'object').map((i) => i.phase);
+  assert.ok(phases.includes('error'));
+  pilot.dispose();
+
+  // stop：先让模型挂起，再中断。
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const seen2 = [];
+  const slow = {
+    name: 'slow',
+    complete: async () => { await gate; return 'click 1 1'; },
+  };
+  const pilot2 = createPilot({
+    dir: DIR,
+    confirm: async () => true,
+    emit: (payload) => seen2.push(payload),
+    provider: slow,
+    invoke: fakeRuntime().invoke,
+  });
+  const running = pilot2.handle({ op: 'run', instruction: '慢慢来' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await pilot2.handle({ op: 'stop' });
+  release();
+  await running;
+  const phases2 = seen2.filter((i) => i && typeof i === 'object').map((i) => i.phase);
+  assert.ok(phases2.includes('stopped'));
+  pilot2.dispose();
+});
+
+test('describe 按动作给出可读文案', () => {
+  const { describe } = require('./pilot.cjs');
+  assert.match(describe({ type: 'click', button: 'left', count: 1 }, { x: 10, y: 20 }), /左键点击（10, 20）/);
+  assert.match(describe({ type: 'click', button: 'right', count: 2 }, { x: 1, y: 2 }), /右键点击（1, 2） 2 次/);
+  assert.match(describe({ type: 'type', text: '你好' }, {}), /输入 2 个字符/);
+  assert.match(describe({ type: 'key', keys: ['control', 't'] }, {}), /control\+t/);
+  // 不回显输入内容。
+  assert.ok(!describe({ type: 'type', text: '机密' }, {}).includes('机密'));
 });
