@@ -10,7 +10,7 @@ function controls() {
   return [
     { key: 'k-name', name: '姓名', role: 'textfield', actions: ['setValue'] },
     { key: 'k-city', name: '城市', role: 'combobox', actions: ['select', 'invoke'] },
-    { key: 'k-agree', name: '同意条款', role: 'checkbox', actions: ['toggle'] },
+    { key: 'k-agree', name: '同意条款', role: 'checkbox', actions: ['toggle'], checked: false },
     { key: 'k-save', name: '保存', role: 'button', actions: ['invoke'] },
     { key: 'k-cancel', name: '取消', role: 'button', actions: ['invoke'] },
     { key: 'k-list', name: '文件列表', role: 'list', actions: ['scrollUp', 'scrollDown', 'select'] },
@@ -47,15 +47,59 @@ test('选择下拉项得到 select', () => {
   assert.equal(out.steps[0].key, 'k-city');
 });
 
-test('勾选与取消勾选都映射到 toggle', () => {
+test('勾选带方向：未勾选时给出 expectedChecked=true', () => {
   const on = plan('勾选同意条款');
   assert.equal(on.ok, true);
   assert.equal(on.steps[0].action, 'toggle');
   assert.equal(on.steps[0].key, 'k-agree');
+  assert.equal(on.steps[0].expectedChecked, true);
+  assert.equal(on.steps[0].skip, undefined);
+  assert.match(on.summary, /勾选「同意条款」/);
+});
 
-  const off = plan('取消勾选同意条款');
+test('取消勾选带方向：已勾选时给出 expectedChecked=false', () => {
+  const list = controls().map((item) => (item.key === 'k-agree' ? { ...item, checked: true } : item));
+  const off = plan('取消勾选同意条款', list);
   assert.equal(off.ok, true);
-  assert.equal(off.steps[0].action, 'toggle');
+  assert.equal(off.steps[0].expectedChecked, false);
+  assert.match(off.summary, /取消勾选「同意条款」/);
+});
+
+test('目标已满足时标记跳过，不反转', () => {
+  // 本来就没勾选，再说「取消勾选」应跳过而不是勾上。
+  const alreadyOff = plan('取消勾选同意条款');
+  assert.equal(alreadyOff.ok, true);
+  assert.equal(alreadyOff.steps[0].skip, true);
+  assert.equal(alreadyOff.steps[0].expectedChecked, undefined);
+  assert.match(alreadyOff.summary, /跳过/);
+
+  // 已经勾选，再说「勾选」也应跳过。
+  const onList = controls().map((item) => (item.key === 'k-agree' ? { ...item, checked: true } : item));
+  const alreadyOn = plan('勾选同意条款', onList);
+  assert.equal(alreadyOn.ok, true);
+  assert.equal(alreadyOn.steps[0].skip, true);
+});
+
+test('切换不需要方向，读不到 checked 也允许', () => {
+  // 去掉 checked，模拟只声明 toggle 但不暴露状态的控件。
+  const list = controls().map(({ checked, ...rest }) => rest);
+  const out = plan('切换勾选同意条款', list);
+  assert.equal(out.ok, true);
+  assert.equal(out.steps[0].action, 'toggle');
+  assert.equal(out.steps[0].expectedChecked, undefined);
+  assert.equal(out.steps[0].skip, undefined);
+  assert.match(out.summary, /切换/);
+});
+
+test('读不到 checked 时拒绝带方向的勾选，提示只支持切换', () => {
+  const list = controls().map(({ checked, ...rest }) => rest);
+  const on = plan('勾选同意条款', list);
+  assert.equal(on.ok, false);
+  assert.match(on.error, /切换/);
+
+  const off = plan('取消勾选同意条款', list);
+  assert.equal(off.ok, false);
+  assert.match(off.error, /切换/);
 });
 
 test('滚动不需要点名控件，绑到可滚动区域', () => {

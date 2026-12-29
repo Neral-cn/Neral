@@ -9,7 +9,7 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { createPlanner } = require('./planner.cjs');
+const { createPlanner, summarize } = require('./planner.cjs');
 
 const BINARY = 'Desktop.exe';
 const TIMEOUT_MS = 8000;
@@ -107,6 +107,7 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   let running = null; // 正在执行的子进程，供 stop 终止
   let stopped = false;
   let generation = 0;
+  let writing = false; // 并发闸门：同一时刻只允许一个写入流程
 
   function state(name) {
     if (typeof emit === 'function') {
@@ -160,6 +161,12 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     const actions = Array.isArray(control.actions) ? control.actions : [];
     // 空动作表表示执行器未声明限制，按可用处理。
     if (actions.length > 0 && !actions.includes(step.action)) return false;
+    // 带方向的勾选：当前必须仍处于「需要翻转」的那一侧。
+    // 若已经被改成目标态，说明界面在预览之后变过，不能再翻一次。
+    if (step.expectedChecked != null) {
+      if (typeof control.checked !== 'boolean') return false;
+      if (control.checked === step.expectedChecked) return false;
+    }
     return true;
   }
 
@@ -184,6 +191,18 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
         if (looksSensitive(value)) return fail('内容疑似包含密码、凭证或危险指令，已拒绝');
         step.text = value;
       }
+      // 手选也可以带方向：true 勾选、false 取消勾选；不带就是切换。
+      if (action === 'toggle' && typeof req.expectedChecked === 'boolean') {
+        if (typeof control.checked !== 'boolean') {
+          return fail('该控件读不到勾选状态，无法按方向执行；请改用切换');
+        }
+        if (control.checked === req.expectedChecked) {
+          step.skip = true;
+          step.reason = '已满足';
+        } else {
+          step.expectedChecked = req.expectedChecked;
+        }
+      }
       return { ok: true, steps: [step], summary: plannerSummary([step]) };
     }
 
@@ -205,18 +224,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   }
 
   function plannerSummary(steps) {
-    const label = {
-      invoke: '点击', setValue: '输入', select: '选择', toggle: '勾选',
-      scrollUp: '向上滚动', scrollDown: '向下滚动',
-    };
-    return steps
-      .map((step) => {
-        const verb = label[step.action] || step.action;
-        if (step.action === 'setValue') return `${verb}「${step.name}」为「${step.text}」`;
-        if (step.action === 'scrollUp' || step.action === 'scrollDown') return verb;
-        return `${verb}「${step.name}」`;
-      })
-      .join('，然后');
+    // 复用 planner 的措辞：勾选类必须说清方向，不能一律写成「勾选」。
+    return summarize(steps);
   }
 
   async function preview(req) {
@@ -261,6 +270,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   }
 
   async function apply(req) {
+    // 并发闸门：第二个写入流程直接拒绝，不排队、不重试。
+    if (writing) return fail('已有执行在进行，请等待或先停止');
     const request = pending;
     if (!request || typeof req.ticket !== 'string' || req.ticket !== request.ticket) {
       return fail('请先预览再执行');
@@ -272,25 +283,40 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     if (now() >= request.expires) return fail('授权已过期，请重新预览');
     if (!alive(gen)) return fail('已取消，请重新预览');
 
-    state('wait');
-    let approved = false;
+    writing = true;
     try {
-      approved = await confirm({ summary: request.summary, title: request.title });
-    } catch {
-      approved = false;
-    }
-    if (!approved) return fail('已取消');
-    if (now() >= request.expires || !alive(gen)) return fail('授权已失效，请重新预览');
+      state('wait');
+      let approved = false;
+      try {
+        approved = await confirm({ summary: request.summary, title: request.title });
+      } catch {
+        approved = false;
+      }
+      if (!approved) return fail('已取消');
+      // 系统确认是异步的，回来第一件事就是重判，期间可能已 stop 或过期。
+      if (now() >= request.expires || !alive(gen)) return fail('授权已失效，请重新预览');
 
-    state('think');
-    const results = [];
-    try {
+      state('think');
+      const results = [];
+      const skipped = [];
       for (const step of request.steps) {
         if (!alive(gen)) return fail('已停止');
+
+        // 预览时已判定目标状态满足：跳过，不翻转，避免反向操作。
+        if (step.skip) {
+          skipped.push(step);
+          continue;
+        }
+
         // 每一动之前都重新确认目标与控件，任何一项变化就停下，
         // 绝不在已知发生变化的状态上继续执行。
         if (!await verifyTarget(request)) return fail('目标已变化，已停止');
+        // 复核调用本身是异步的，返回后必须再看一眼是否已被 stop。
+        if (!alive(gen)) return fail('已停止');
+
         if (!await verifyControl(request.id, step)) return fail('控件已变化，已停止');
+        // inspect 之后、写入之前再判一次：这一步是 stop 与写入之间唯一的缝。
+        if (!alive(gen)) return fail('已停止');
         if (now() >= request.expires) return fail('授权已过期，已停止');
 
         const payload = {
@@ -299,6 +325,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
           key: step.key,
           action: step.action,
           ...(step.text != null ? { text: step.text } : {}),
+          // 方向型勾选带上前置期望，让执行器再核一次。
+          ...(step.expectedChecked != null ? { expectedChecked: step.expectedChecked } : {}),
         };
         const result = await call(payload);
         results.push(result);
@@ -307,17 +335,21 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
           return fail(String(result.detail || '这一步未核实，已停止'));
         }
       }
+
+      if (!alive(gen)) return fail('已停止');
+      state('done');
+      const parts = [];
+      if (results.length > 0) parts.push(`已完成 ${results.length} 步`);
+      if (skipped.length > 0) parts.push(`跳过 ${skipped.length} 步（已是目标状态）`);
+      return {
+        ok: true,
+        verified: true,
+        detail: `${parts.join('，') || '无需执行'}：${request.summary}`,
+      };
     } finally {
+      writing = false;
       running = null;
     }
-
-    if (!alive(gen)) return fail('已停止');
-    state('done');
-    return {
-      ok: true,
-      verified: true,
-      detail: `已完成 ${results.length} 步：${request.summary}`,
-    };
   }
 
   async function handle(req) {

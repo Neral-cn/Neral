@@ -13,7 +13,7 @@ const TARGETS = [{ id: 'win-1', title: '自制测试应用', app: 'fixture.exe' 
 
 const CONTROLS = [
   { key: 'k-name', name: '姓名', role: 'textfield', actions: ['setValue'] },
-  { key: 'k-agree', name: '同意条款', role: 'checkbox', actions: ['toggle'] },
+  { key: 'k-agree', name: '同意条款', role: 'checkbox', actions: ['toggle'], checked: false },
   { key: 'k-save', name: '保存', role: 'button', actions: ['invoke'] },
   { key: 'k-list', name: '文件列表', role: 'list', actions: ['scrollUp', 'scrollDown'] },
 ];
@@ -420,5 +420,214 @@ test('中文多步在补充口径下仍按序执行', async () => {
   const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
   assert.equal(out.ok, true);
   assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 4);
+  desktop.dispose();
+});
+
+// ---- 并发闸门与 stop 缝隙 ----
+
+test('并发写入被拒绝，同一时刻只允许一个执行流程', async () => {
+  const runtime = fakeRuntime();
+  const gate = {};
+  gate.promise = new Promise((resolve) => { gate.release = resolve; });
+  const desktop = createDesktop({
+    dir: DIR,
+    // 系统确认挂起，留出第二个 apply 进入的窗口。
+    confirm: async () => { await gate.promise; return true; },
+    active: () => true,
+    emit: () => {},
+    invoke: runtime.invoke,
+  });
+
+  const first = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const running = desktop.handle({ op: 'apply', ticket: first.ticket });
+  await new Promise((resolve) => setTimeout(resolve, 10)); // 让第一个进入 confirm
+
+  const second = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(second.ok, true);
+  const blocked = await desktop.handle({ op: 'apply', ticket: second.ticket });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /已有执行/);
+
+  gate.release();
+  const done = await running;
+  assert.equal(done.ok, true);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 1);
+  desktop.dispose();
+});
+
+test('inspect 之后被 stop，不得发生任何写入', async () => {
+  const runtime = fakeRuntime();
+  let desktop;
+  let inspectCount = 0;
+  let stopped = false;
+  // preview 先 inspect 一次；apply 里 verifyControl 的 inspect 是第二次。
+  const invoke = async (payload) => {
+    if (payload.op === 'inspect') {
+      inspectCount += 1;
+      if (inspectCount === 2 && !stopped) {
+        stopped = true;
+        await desktop.handle({ op: 'stop' });
+      }
+    }
+    return runtime.invoke(payload);
+  };
+  desktop = createDesktop({
+    dir: DIR,
+    confirm: async () => true,
+    active: () => true,
+    emit: () => {},
+    invoke,
+  });
+
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /已停止/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0, 'stop 后不得写入');
+  desktop.dispose();
+});
+
+test('系统确认返回前被 stop，不得发生任何写入', async () => {
+  const runtime = fakeRuntime();
+  let desktop;
+  desktop = createDesktop({
+    dir: DIR,
+    confirm: async () => {
+      await desktop.handle({ op: 'stop' });
+      return true; // 即使确认放行，stop 也必须赢
+    },
+    active: () => true,
+    emit: () => {},
+    invoke: runtime.invoke,
+  });
+
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /失效|停止/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('流程退出后写入闸门释放，可重新开始', async () => {
+  const runtime = fakeRuntime();
+  let desktop;
+  let firstCall = true;
+  desktop = createDesktop({
+    dir: DIR,
+    confirm: async () => {
+      if (firstCall) {
+        firstCall = false;
+        await desktop.handle({ op: 'stop' });
+      }
+      return true;
+    },
+    active: () => true,
+    emit: () => {},
+    invoke: runtime.invoke,
+  });
+
+  const a = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const blockedRun = await desktop.handle({ op: 'apply', ticket: a.ticket });
+  assert.equal(blockedRun.ok, false);
+
+  // 闸门应随上一次流程退出而释放。
+  const b = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(b.ok, true);
+  const out = await desktop.handle({ op: 'apply', ticket: b.ticket });
+  assert.equal(out.ok, true);
+  desktop.dispose();
+});
+
+// ---- 勾选方向：切换 / 勾选 / 取消勾选 ----
+
+test('自然中文「勾选」带 expectedChecked 交给执行器', async () => {
+  const { desktop, runtime } = harness();
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '勾选同意条款' });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.steps[0].action, 'toggle');
+  assert.match(preview.summary, /勾选「同意条款」/);
+
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, true);
+  const applied = runtime.calls.filter((c) => c.op === 'apply');
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].expectedChecked, true, '勾选必须带上方向，不能盲翻');
+  desktop.dispose();
+});
+
+test('「取消勾选」在已勾选时带 expectedChecked=false', async () => {
+  const runtime = fakeRuntime();
+  runtime.state.controls = runtime.state.controls.map((item) =>
+    item.key === 'k-agree' ? { ...item, checked: true } : item);
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '取消勾选同意条款' });
+  assert.equal(preview.ok, true);
+  assert.match(preview.summary, /取消勾选/);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, true);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, false);
+  desktop.dispose();
+});
+
+test('目标已满足时跳过，不执行任何写入、不反向操作', async () => {
+  const runtime = fakeRuntime();
+  runtime.state.controls = runtime.state.controls.map((item) =>
+    item.key === 'k-agree' ? { ...item, checked: true } : item);
+  const { desktop } = harness({ runtime });
+  // 已经勾上了，再说「勾选」应跳过。
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '勾选同意条款' });
+  assert.equal(preview.ok, true);
+  assert.match(preview.summary, /跳过/);
+
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, true);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0, '不得翻转');
+  assert.match(out.detail, /跳过/);
+  desktop.dispose();
+});
+
+test('预览后勾选态被改到目标值，执行前复核拒绝', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '勾选同意条款' });
+  assert.equal(preview.ok, true);
+  // 预览时是未勾选；执行前被人勾上了，不能再翻一次变成取消。
+  runtime.state.controls = runtime.state.controls.map((item) =>
+    item.key === 'k-agree' ? { ...item, checked: true } : item);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /控件已变化/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('读不到 checked 时拒绝带方向的勾选，切换仍可用', async () => {
+  const runtime = fakeRuntime();
+  runtime.state.controls = runtime.state.controls.map(({ checked, ...rest }) => rest);
+  const { desktop } = harness({ runtime });
+
+  const on = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '勾选同意条款' });
+  assert.equal(on.ok, false);
+  assert.match(on.error, /切换/);
+
+  const flip = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '切换勾选同意条款' });
+  assert.equal(flip.ok, true);
+  const out = await desktop.handle({ op: 'apply', ticket: flip.ticket });
+  assert.equal(out.ok, true);
+  // 切换不带方向，执行器按翻转处理。
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, undefined);
+  desktop.dispose();
+});
+
+test('手选也可以带方向，语义与自然中文一致', async () => {
+  const { desktop, runtime } = harness();
+  const preview = await desktop.handle({
+    op: 'preview', id: 'win-1', key: 'k-agree', action: 'toggle', expectedChecked: true,
+  });
+  assert.equal(preview.ok, true);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, true);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, true);
   desktop.dispose();
 });

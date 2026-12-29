@@ -7,30 +7,34 @@
 const ACTIONS = Object.freeze(['invoke', 'setValue', 'select', 'toggle', 'scrollUp', 'scrollDown']);
 
 // 动词表：长的先匹配，避免「取消勾选」被「勾选」截断。
+// 第三项是勾选类动作的期望状态：true 勾选、false 取消、null 无方向（切换）。
+// 有方向的指令不能当成盲翻转，必须能读到当前 checked 才允许执行。
 const VERBS = Object.freeze([
-  ['取消勾选', 'toggle'],
-  ['取消选中', 'toggle'],
-  ['向下滚动', 'scrollDown'],
-  ['向上滚动', 'scrollUp'],
-  ['往下滚动', 'scrollDown'],
-  ['往上滚动', 'scrollUp'],
-  ['向下滑', 'scrollDown'],
-  ['向上滑', 'scrollUp'],
-  ['往下滚', 'scrollDown'],
-  ['往上滚', 'scrollUp'],
-  ['勾选', 'toggle'],
-  ['选中', 'toggle'],
-  ['点击', 'invoke'],
-  ['按下', 'invoke'],
-  ['输入', 'setValue'],
-  ['填写', 'setValue'],
-  ['填入', 'setValue'],
-  ['写入', 'setValue'],
-  ['选择', 'select'],
-  ['点开', 'invoke'],
-  ['点', 'invoke'],
-  ['选', 'select'],
-  ['按', 'invoke'],
+  ['取消勾选', 'toggle', false],
+  ['取消选中', 'toggle', false],
+  ['切换勾选', 'toggle', null],
+  ['切换选中', 'toggle', null],
+  ['向下滚动', 'scrollDown', null],
+  ['向上滚动', 'scrollUp', null],
+  ['往下滚动', 'scrollDown', null],
+  ['往上滚动', 'scrollUp', null],
+  ['向下滑', 'scrollDown', null],
+  ['向上滑', 'scrollUp', null],
+  ['往下滚', 'scrollDown', null],
+  ['往上滚', 'scrollUp', null],
+  ['勾选', 'toggle', true],
+  ['选中', 'toggle', true],
+  ['点击', 'invoke', null],
+  ['按下', 'invoke', null],
+  ['输入', 'setValue', null],
+  ['填写', 'setValue', null],
+  ['填入', 'setValue', null],
+  ['写入', 'setValue', null],
+  ['选择', 'select', null],
+  ['点开', 'invoke', null],
+  ['点', 'invoke', null],
+  ['选', 'select', null],
+  ['按', 'invoke', null],
 ]);
 
 // 多步的分隔词，只认明确的顺序连接词，避免把逗号里的并列名词切开。
@@ -66,11 +70,11 @@ function quoted(text) {
 // 在文本里找动词：返回最先出现且最长的那一个。
 function findVerb(text) {
   let best = null;
-  for (const [word, action] of VERBS) {
+  for (const [word, action, desired] of VERBS) {
     const at = text.indexOf(word);
     if (at < 0) continue;
     if (!best || at < best.at || (at === best.at && word.length > best.word.length)) {
-      best = { word, action, at };
+      best = { word, action, desired, at };
     }
   }
   return best;
@@ -168,15 +172,39 @@ function parseStep(text, controls) {
   const candidates = [fromBefore, stripTarget(tail)].filter(Boolean);
 
   let lastFailure = null;
+  let control = null;
   for (const target of candidates) {
     const found = matchControls(controls, target, verb.action);
     if (found.ok) {
-      return { ok: true, step: { action: verb.action, key: found.control.key, name: found.control.name } };
+      control = found.control;
+      break;
     }
     lastFailure = found;
     if (found.ambiguous) break; // 有歧义就不再试下一个候选，交给手选。
   }
-  return lastFailure ?? { ok: false, error: '没找到要操作的控件' };
+  if (!control) return lastFailure ?? { ok: false, error: '没找到要操作的控件' };
+
+  const step = { action: verb.action, key: control.key, name: control.name };
+
+  if (verb.action === 'toggle') {
+    // 无方向：真的就是切换，翻转即可。
+    if (verb.desired == null) return { ok: true, step };
+    // 有方向：必须读得到当前勾选状态，否则「勾选」会被当成盲翻转，
+    // 在当前已是勾选态时反而取消掉——所以宁可拒绝，让用户改用切换。
+    if (typeof control.checked !== 'boolean') {
+      return {
+        ok: false,
+        error: '「' + control.name + '」读不到当前勾选状态，目前只支持「切换」；请改用切换，或先手动确认它的状态',
+      };
+    }
+    // 目标已满足：不再翻转，标记跳过。
+    if (control.checked === verb.desired) {
+      return { ok: true, step: { ...step, skip: true, reason: '已满足' } };
+    }
+    return { ok: true, step: { ...step, expectedChecked: verb.desired } };
+  }
+
+  return { ok: true, step };
 }
 
 // 汇总步骤成一句人话，给确认框展示。
@@ -194,6 +222,15 @@ function summarize(steps) {
       const verb = label[step.action] || step.action;
       if (step.action === 'setValue') return `${verb}「${step.name}」为「${step.text}」`;
       if (step.action === 'scrollUp' || step.action === 'scrollDown') return verb;
+      // 勾选类必须把方向说清：勾选 / 取消勾选 / 切换，不能只说「勾选」。
+      if (step.action === 'toggle') {
+        const base = step.expectedChecked === true
+          ? `勾选「${step.name}」`
+          : step.expectedChecked === false
+            ? `取消勾选「${step.name}」`
+            : `切换「${step.name}」的勾选状态`;
+        return step.skip ? `${base}（已是目标状态，跳过）` : base;
+      }
       return `${verb}「${step.name}」`;
     })
     .join('，然后');
