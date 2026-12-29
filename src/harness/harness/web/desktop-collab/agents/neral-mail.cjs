@@ -43,7 +43,7 @@ const HELP = `neral-mail · Neral 会话受限消息工具
 
 function out(value, code) {
   process.stdout.write(JSON.stringify(value) + '\n');
-  process.exit(code);
+  return code;
 }
 
 function parseArgs(argv) {
@@ -129,6 +129,7 @@ function request(pipe, cred, payloads) {
 
 function buildPayload(op, flags) {
   const payload = { op };
+  if (op === 'list') return { payload };
   const requestId = flags['request-id'];
   if (typeof requestId !== 'string' || !UUID_RE.test(requestId)) return { error: 'request_id_required' };
   payload.requestId = requestId;
@@ -178,23 +179,23 @@ async function main() {
   }
   const op = command === 'test' ? 'list' : command;
   const known = ['list', 'send', 'delegate', 'accept', 'deliver'];
-  if (!known.includes(op)) out({ ok: false, error: 'unknown_command:' + command }, 1);
+  if (!known.includes(op)) return out({ ok: false, error: 'unknown_command:' + command }, 1);
   const { flags, error } = parseArgs(argv);
-  if (error) out({ ok: false, error }, 1);
+  if (error) return out({ ok: false, error }, 1);
   const built = buildPayload(op, flags);
-  if (built.error) out({ ok: false, error: built.error }, 1);
+  if (built.error) return out({ ok: false, error: built.error }, 1);
   try {
     const [response] = await request(PIPE, CRED, [built.payload]);
     if (response && response.ok === true) {
-      out({ ok: true, result: response.result === undefined ? null : response.result, op }, 0);
+      return out({ ok: true, result: response.result === undefined ? null : response.result, op }, 0);
     }
-    out({ ok: false, error: response && response.error ? response.error : 'mailbox_error', op }, 1);
+    return out({ ok: false, error: response && response.error ? response.error : 'mailbox_error', op }, 1);
   } catch (error) {
-    out({ ok: false, error: error.message, op }, 1);
+    return out({ ok: false, error: error.message, op }, 1);
   }
 }
 
 if (require.main === module) {
-  main().then(code => process.exit(code)).catch(() => process.exit(1));
+  main().then(code => { process.exitCode = code; }).catch(() => { process.exitCode = 1; });
 }
 module.exports = { request, buildPayload, parseArgs, HELP };

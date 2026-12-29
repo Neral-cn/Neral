@@ -48,7 +48,7 @@ function validatePayload(raw) {
   payload.requestId = requestId;
   if (to !== undefined) {
     // 会话目标必须 UUID；唯一例外是 'operator' 字面量（回复用户）。
-    if (typeof to !== 'string' || (!UUID_RE.test(to) && to !== TO_OPERATOR)) return { error: 'to_invalid' };
+    if (typeof to !== 'string' || (!UUID_RE.test(to) && !(op === 'send' && to === TO_OPERATOR))) return { error: 'to_invalid' };
     payload.to = to;
   }
   if (text !== undefined) {
@@ -90,6 +90,7 @@ function createMailbox({ handle } = {}) {
   function envFor(id) {
     if (disposed) throw new Error('disposed');
     if (typeof id !== 'string' || !UUID_RE.test(id)) throw new TypeError('sessionId invalid');
+    revoke(id);
     const token = crypto.randomBytes(32).toString('base64url');
     creds.set(id, { token, since: Date.now() });
     sessions.set(token, id);
@@ -101,6 +102,7 @@ function createMailbox({ handle } = {}) {
     if (!entry) return false;
     creds.delete(id);
     sessions.delete(entry.token);
+    for (const socket of connections) if (socket.sessionId === id) socket.destroy();
     return true;
   }
 
@@ -126,9 +128,11 @@ function createMailbox({ handle } = {}) {
     let buffer = Buffer.alloc(0);
     let authed = false;
     let authedId = null;
+    let queue = Promise.resolve();
     // 清理登记：dispose 时主动断开所有存量连接（否则已握手的连接还能继续
     // 发请求；服务端虽已拒绝新握手，但旧连接必须随退出一并终结）。
     connections.add(socket);
+    socket.setTimeout(30000, () => socket.destroy());
     socket.once('close', () => connections.delete(socket));
 
     const respond = value => {
@@ -139,7 +143,7 @@ function createMailbox({ handle } = {}) {
       } catch {
         line = JSON.stringify({ ok: false, error: 'result_not_serializable' });
       }
-      if (line.length > MAX_RESPONSE) {
+      if (Buffer.byteLength(line) > MAX_RESPONSE) {
         line = JSON.stringify({ ok: false, error: 'result_too_large' });
       }
       try {
@@ -184,17 +188,18 @@ function createMailbox({ handle } = {}) {
           }
           authed = true;
           authedId = sid;
+          socket.sessionId = sid;
           respond({ ok: true, result: { ready: true } });
           continue;
         }
         // 后续请求：{ payload }。身份以握手凭据为准，payload 内身份字段忽略。
         const checked = validatePayload(request && request.payload);
-        if (checked.error) {
-          respond({ ok: false, error: checked.error });
-          continue;
-        }
-        Promise.resolve()
-          .then(() => handle(authedId, checked.payload))
+        // Validation failures and async replies share the same FIFO.
+        queue = queue.then(() => {
+            if (disposed || socket.destroyed) return;
+            if (checked.error) throw new Error(checked.error);
+            return handle(authedId, checked.payload);
+          })
           .then(result => {
             if (disposed || socket.destroyed) return;
             respond({ ok: true, result: result === undefined ? null : result });

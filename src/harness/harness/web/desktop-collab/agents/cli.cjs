@@ -142,13 +142,10 @@ function loadPty() {
 // 子进程的 CLI 无法读 asar 内的脚本；若构建配置把 agents/ 解包到
 // app.asar.unpacked（package.json 由队长管理），则优先取解包路径。
 function mailToolPath() {
-  const self = __filename;
-  const inAsar = path.basename(path.dirname(self)) === 'app.asar';
-  if (inAsar && process.resourcesPath) {
-    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'agents', 'neral-mail.cjs');
-    if (fs.existsSync(unpacked)) return unpacked;
-  }
-  return path.join(path.dirname(self), 'neral-mail.cjs');
+  const base = path.dirname(__dirname);
+  return path.basename(base) === 'app.asar'
+    ? path.join(base + '.unpacked','agents','neral-mail.cjs')
+    : path.join(__dirname,'neral-mail.cjs');
 }
 
 function spawnCli({ cli, cwd, cols, rows, mailboxEnv } = {}, options = {}) {

@@ -168,13 +168,15 @@ test('handle 抛错返回结构化错误；结果必须可 JSON 化', async () =
   box.dispose();
 });
 
-test('超限请求（>64KiB 单行）连接被断开', async () => {
+test('超限请求（>64KiB 单行）连接被断开', async t => {
   const box = createMailbox({ handle: async () => ({}) });
+  t.after(()=>box.dispose());
   const env = box.envFor(UUID());
   let done = null;
   const closed = new Promise((resolve, reject) => {
     done = error => { clearTimeout(timer); error ? reject(error) : resolve(); };
     const socket = net.connect(env.NERAL_AGENT_PIPE);
+    socket.resume();
     const timer = setTimeout(() => { socket.destroy(); done(new Error('timeout')); }, 2500);
     socket.on('connect', () => {
       socket.write(JSON.stringify({ cred: env.NERAL_AGENT_CRED }) + '\n');
@@ -282,9 +284,10 @@ test('createManager 集成（不破坏旧测试）：mailbox 可选，注入 env
   assert.equal(revoked.length, 0);
 });
 
-test('send --to operator：回复用户通道被放行，其他目标仍需 UUID', async () => {
+test('send --to operator：回复用户通道被放行，其他目标仍需 UUID', async t => {
   const seen = [];
   const box = createMailbox({ handle: async (id, p) => { seen.push(p); return { queued: p.requestId }; } });
+  t.after(()=>box.dispose());
   const env = box.envFor(UUID());
   const requestId = UUID();
   const responses = await talk(env.NERAL_AGENT_PIPE, env.NERAL_AGENT_CRED, [
@@ -302,7 +305,7 @@ test('send --to operator：回复用户通道被放行，其他目标仍需 UUID
   assert.equal(responses[3].ok, false, '前缀变体必须拒绝');
   assert.equal(responses[4].ok, false, 'delegate 到 operator 必须拒绝');
   assert.equal(responses[5].ok, true);
-  assert.match(seen.at(-1).to, UUID_RE.source.slice(1, -1) === '' ? /./ : /^[0-9a-f-]{36}$/i);
+  assert.match(seen.at(-1).to, /^[0-9a-f-]{36}$/i);
   box.dispose();
 });
 
@@ -370,6 +373,22 @@ test('dispose 主动断开存量已握手连接：后续请求被终结', async 
   await Promise.race([sleep(1500).then(() => { if (!closed) throw new Error('连接未被断开'); }), new Promise(r => socket.once('close', r))]);
   assert.ok(closed || socket.destroyed, 'dispose 后存量连接必须断开');
   socket.destroy();
+});
+
+test('换发凭据使已握手的旧连接立即断开', {timeout:4000}, async t=>{
+  const box=createMailbox({handle:async()=>({})});
+  const id=UUID();
+  const env=box.envFor(id);
+  const socket=net.connect(env.NERAL_AGENT_PIPE);
+  t.after(()=>{socket.destroy();box.dispose()});
+  const {once}=require('node:events');
+  socket.write(JSON.stringify({cred:env.NERAL_AGENT_CRED})+'\n');
+  const [hello]=await once(socket,'data');
+  assert.equal(JSON.parse(hello.toString()).ok,true);
+  const closed=once(socket,'close');
+  box.envFor(id);
+  await closed;
+  assert.equal(box.sessions.size(),1);
 });
 
 test('spawnCli 注入 NERAL_MAIL 与 NERAL_AGENT_MAIL 双别名', () => {
