@@ -21,6 +21,14 @@ async function fixture(t){
   for(const to of [a,b]) await user('bind',{to});
   return {a,b,c,user,call,ctx,make,sessions,task,request:{to:b,taskId:'t',rev:2,text:'验证'}};
 }
+test('工作树创建期间的占位记录不接收绑定和委派',async t=>{
+  const {b,c,user,sessions,request}=await fixture(t);
+  sessions[1].cwd=null;
+  sessions[2].cwd=null;
+  assert.equal((await user('list')).sessions.some(s=>s.id===b),false);
+  await assert.rejects(user('bind',{to:c}),/会话未运行/);
+  await assert.rejects(user('delegate',request),/会话未运行/);
+});
 test('消息只投递一次，身份不可伪造，支持从磁盘读取回执与定向回复',async t=>{
   const {a,b,c,user,call,make}=await fixture(t);
   await user('bind',{to:c});

@@ -23,7 +23,8 @@ function createTeam({ ledger, list, context }) {
     const project = context();
     const pid = project?.id ?? null;
     const operator = actor === OP;
-    const visible = sessions.map(s => ({...s, projectId:db.sessions[s.id] ?? null}));
+    // The PTY manager reserves a record before git worktree add has finished.
+    const visible = sessions.filter(s=>s.cwd!==null).map(s => ({...s, projectId:db.sessions[s.id] ?? null}));
     if (!operator) {
       check(visible.some(s=>s.id===actor && s.state==='running' && s.projectId===pid),'会话无权访问当前项目');
     }
@@ -59,7 +60,7 @@ function createTeam({ ledger, list, context }) {
       const project = context();
       check((project?.id??null)===pid,'项目已切换，请刷新');
       function running(id) {
-        check(sessions.some(s=>s.id===id && s.state==='running'),'会话未运行');
+        check(sessions.some(s=>s.id===id && s.state==='running' && s.cwd!==null),'会话未运行');
       }
       function member(id) {
         if(id===OP) return;
