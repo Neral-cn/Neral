@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <title>Neral 控制</title>
+  <link rel="stylesheet" href="./overlay.css">
+</head>
+<body>
+  <div id="root" data-state="idle" data-open="false">
+    <button id="ball" type="button" aria-label="打开指令输入" title="让我操作这台电脑">
+      <svg viewBox="0 0 286 286" width="38" height="38" aria-hidden="true">
+        <defs>
+          <mask id="overlay-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="286" height="286">
+            <rect width="286" height="286" fill="#fff"/>
+            <path d="M118 106 L118 174 L135 159 L147 187 L158 182 L146 155 L171 155 Z" fill="#000" stroke="#000" stroke-width="6" stroke-linejoin="round"/>
+          </mask>
+        </defs>
+        <g mask="url(#overlay-cut)" fill="none" stroke="#1F1F1D" stroke-width="46" stroke-linecap="round">
+          <line x1="143" y1="143" x2="143" y2="69"/>
+          <line x1="143" y1="143" x2="207.09" y2="106"/>
+          <line x1="143" y1="143" x2="207.09" y2="180"/>
+          <line x1="143" y1="143" x2="143" y2="217"/>
+          <line x1="143" y1="143" x2="78.91" y2="180"/>
+          <line x1="143" y1="143" x2="78.91" y2="106"/>
+          <circle cx="143" cy="143" r="50" fill="#1F1F1D" stroke="none"/>
+        </g>
+      </svg>
+    </button>
+    <div id="panel" hidden>
+      <form id="form" autocomplete="off">
+        <input id="prompt" type="text" maxlength="500" placeholder="让我操作这台电脑…" aria-label="指令">
+        <button id="mic" class="icon" type="button" aria-label="按住说话" title="按住说话">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.75"/>
+            <path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button id="go" class="icon solid" type="submit" aria-label="开始" title="开始">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button id="stop" class="icon solid" type="button" aria-label="停止" title="停止" hidden>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>
+          </svg>
+        </button>
+      </form>
+      <p id="status" role="status" hidden></p>
+    </div>
+  </div>
+  <script src="./overlay.js"></script>
+</body>
+</html>

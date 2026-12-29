@@ -17,6 +17,7 @@ const voiceModule = (() => { try { return require('./voice.cjs'); } catch { retu
 const companionModule = (() => { try { return require('./companion.cjs'); } catch { return null; } })();
 const pilotModule = (() => { try { return require('./pilot.cjs'); } catch { return null; } })();
 const hotkeyModule = (() => { try { return require('./hotkey.cjs'); } catch { return null; } })();
+const overlayModule = (() => { try { return require('./overlay.cjs'); } catch { return null; } })();
 
 function createWorkbench(root, icon) {
   const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
@@ -93,6 +94,49 @@ function createWorkbench(root, icon) {
   }
   const companion = companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null;
 
+  // 顶部悬浮球：屏幕上方居中的独立置顶小窗，透明区域点击穿透。
+  let overlay = null;
+  try {
+    overlay = overlayModule?.createOverlay ? overlayModule.createOverlay({ icon }) : null;
+  } catch {
+    overlay = null;
+  }
+  if (overlay) overlay.show();
+
+  ipcMain.handle('neral:overlay', async (event, action, payload) => {
+    if (!overlay || !overlay.trusted(event)) throw Error('仅允许悬浮球调用');
+    switch (action) {
+      case 'ignore':
+        overlay.setIgnore(Boolean(payload));
+        return true;
+      case 'run': {
+        if (!pilot) return { ok: false, error: '智能操作模块未就绪' };
+        if (typeof payload !== 'string' || !payload.trim() || payload.length > 500) {
+          return { ok: false, error: '请输入 1 到 500 个字符' };
+        }
+        return pilot.handle({ op: 'run', instruction: payload.trim() });
+      }
+      case 'stop':
+        return pilot ? pilot.handle({ op: 'stop' }) : { ok: true };
+      case 'voice-start': {
+        if (!voice) return { ok: false, error: '语音模块暂不可用' };
+        const result = await Promise.resolve(voice.handle({ op: 'start' }))
+          .catch(() => ({ ok: false, error: '语音模块暂不可用' }));
+        if (result?.ok) pipeState('listen');
+        return result;
+      }
+      case 'voice-finish': {
+        if (!voice) return { ok: false, error: '语音模块暂不可用' };
+        const result = await Promise.resolve(voice.handle({ op: 'finish' }))
+          .catch(() => ({ ok: false, error: '语音模块暂不可用' }));
+        pipeState('idle');
+        return result;
+      }
+      default:
+        throw Error('未知操作');
+    }
+  });
+
   // —— 智能操作（Freefall 客户端翻译版）：截屏 → 模型 → 模拟点击 ——
   let pilotConfirmEach = true; // 执行前确认（每次任务开始时问一次），默认开；拿不到用户决定一律拒绝
   let pilot = null;
@@ -100,12 +144,18 @@ function createWorkbench(root, icon) {
   let talking = false;
   function emitPilot(event) {
     if (typeof event === 'string') { pipeState(event); return; }
-    if (event && typeof event === 'object' && event.type === 'pilot') sendWorkbench(event);
+    if (event && typeof event === 'object' && event.type === 'pilot') {
+      sendWorkbench(event);
+      overlay?.send?.(event);
+    }
   }
   async function confirmPilot({ summary, title } = {}) {
     if (!pilotConfirmEach) return true;
-    if (!win || win.isDestroyed()) return false;
-    const answer = await dialog.showMessageBox(win, {
+    // 从悬浮球发起时，确认框挂在当前聚焦的窗口上；没有可用窗口一律拒绝。
+    const parent = BrowserWindow.getFocusedWindow()
+      || (win && !win.isDestroyed() ? win : null);
+    if (!parent) return false;
+    const answer = await dialog.showMessageBox(parent, {
       type: 'question', title: 'Neral · 智能操作',
       message: '允许执行这一步吗？',
       detail: (title ? String(title).slice(0, 120) + '\n\n' : '') + String(summary || '').slice(0, 1200),
@@ -171,6 +221,9 @@ function createWorkbench(root, icon) {
     if (swarmCleaned) return;
     swarmCleaned = true;
     await Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
+    ipcMain.removeHandler('neral:overlay');
+    try { overlay?.dispose?.(); } catch { /* 已销毁 */ }
+    overlay = null;
     try { hotkey?.dispose?.(); } catch { /* 已注销 */ }
     hotkey = null;
     await Promise.resolve(voice?.dispose?.()).catch(() => {});
