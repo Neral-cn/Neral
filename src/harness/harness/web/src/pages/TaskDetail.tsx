@@ -342,6 +342,9 @@ function TaskBody({ projectId, taskId }: { projectId: string; taskId: string }) 
   );
 }
 
+interface LocalDelivery { id: string; result: string; rev: number }
+interface DeliveryBridge { readDelivery?: (projectId: string, taskId: string, rev: number) => Promise<LocalDelivery | null> }
+
 function SubmitDialog({ projectId, task, lease, onClose, onDone }: { projectId: string; task: Task; lease: Lease | null; onClose: () => void; onDone: () => void }) {
   const { data, refresh } = useProject();
   const toast = useToast();
@@ -351,6 +354,17 @@ function SubmitDialog({ projectId, task, lease, onClose, onDone }: { projectId: 
   const [retryFile, setRetryFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const summaryRef = useRef<HTMLTextAreaElement | null>(null);
+  const [delivery, setDelivery] = useState<LocalDelivery | null>(null);
+  const [deliveryBusy, setDeliveryBusy] = useState(false);
+  const [deliveryError, setDeliveryError] = useState('');
+  const deliveryBridge = typeof window === 'undefined' ? undefined : (window as unknown as { neralDesktop?: DeliveryBridge }).neralDesktop;
+  const canImport = typeof deliveryBridge?.readDelivery === 'function';
+  // 任务版本变化后，旧版本的本地交付不能再被导入或提交。
+  useEffect(() => {
+    setDelivery(null);
+    setDeliveryError('');
+  }, [task.id, task.task_rev]);
   const id = encodeURIComponent(projectId);
   const latest = useMemo(() => {
     const heads = fileHeads(data!.files);
@@ -358,9 +372,9 @@ function SubmitDialog({ projectId, task, lease, onClose, onDone }: { projectId: 
     return [...heads, ...data!.files.filter((file) => selected.includes(file.version_id) && !available.has(file.version_id))];
   }, [data, selected]);
 
-  const upload = async (file: File) => {
-    if (busy) return;
-    if (!leaseIsLive(lease)) return setError(LEASE_EXPIRED);
+  const upload = async (file: File): Promise<boolean> => {
+    if (busy) return false;
+    if (!leaseIsLive(lease)) { setError(LEASE_EXPIRED); return false; }
     setBusy(true);
     setError('');
     setRetryFile(file);
@@ -370,11 +384,55 @@ function SubmitDialog({ projectId, task, lease, onClose, onDone }: { projectId: 
       await refresh();
       setSelected((current) => [...current, version.version_id]);
       toast(`已上传 ${version.name}`);
+      return true;
     } catch (cause) {
       setError(errorMessage(cause));
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  const loadDelivery = async () => {
+    if (!deliveryBridge?.readDelivery || deliveryBusy) return;
+    if (!leaseIsLive(lease)) return setError(LEASE_EXPIRED);
+    setDeliveryBusy(true);
+    setDeliveryError('');
+    try {
+      const found = await deliveryBridge.readDelivery(projectId, task.id, task.task_rev);
+      if (!found) {
+        setDelivery(null);
+        setDeliveryError('没有可导入的本地交付：需要已在本机批准，且任务版本一致。');
+        return;
+      }
+      if (found.rev !== task.task_rev) {
+        setDelivery(null);
+        setDeliveryError('本地交付属于旧任务版本，已忽略。');
+        return;
+      }
+      setDelivery({ id: String(found.id), result: String(found.result), rev: Number(found.rev) });
+    } catch (cause) {
+      setDelivery(null);
+      setDeliveryError(errorMessage(cause));
+    } finally {
+      setDeliveryBusy(false);
+    }
+  };
+
+  const importDelivery = async () => {
+    if (!delivery || delivery.rev !== task.task_rev || busy) return;
+    if (!leaseIsLive(lease)) return setError(LEASE_EXPIRED);
+    const safe = String(delivery.id).replace(/[^\w.-]+/g, '_').slice(0, 60) || 'delivery';
+    const content = `本地交付 ${delivery.id}\n任务版本 ${delivery.rev}\n\n${delivery.result}`;
+    const file = new File([content], `本地交付-${safe}.txt`, { type: 'text/plain' });
+    const uploaded = await upload(file);
+    if (!uploaded) return;
+    // 只在摘要为空时填入，绝不覆盖用户已输入的内容。
+    const area = summaryRef.current;
+    if (area && area.value.trim() === '') area.value = delivery.result.slice(0, 1000);
+    setDelivery(null);
+    setDeliveryError('');
+    toast('本地交付已上传为报告文件；确认摘要与文件后再提交验收');
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -413,7 +471,7 @@ function SubmitDialog({ projectId, task, lease, onClose, onDone }: { projectId: 
   return (
     <Dialog open title={tr("提交交付", "Submit work")} onClose={onClose}>
       <form onSubmit={submit}>
-        <Field label="交付说明"><textarea className="field" name="summary" required maxLength={1000} rows={3} /></Field>
+        <Field label="交付说明"><textarea ref={summaryRef} className="field" name="summary" required maxLength={1000} rows={3} /></Field>
         <fieldset className="pick">
           <legend>交付文件</legend>
           {latest.map((file) => (
@@ -428,6 +486,21 @@ function SubmitDialog({ projectId, task, lease, onClose, onDone }: { projectId: 
           <input type="file" disabled={busy || !leaseIsLive(lease)} onChange={(event) => { const file = event.target.files?.[0]; if (file) upload(file); event.target.value = ''; }} />
         </Field>
         {retryFile && !busy && leaseIsLive(lease) && <Button onClick={() => upload(retryFile)}>重试上传 {retryFile.name}</Button>}
+        {leaseIsLive(lease) && canImport ? (
+          <Field label="导入本地交付" hint="读取本机已批准且同版本的交付摘要；只有你明确点击才会上传为文本报告。">
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button onClick={() => void loadDelivery()} disabled={busy || deliveryBusy}>{deliveryBusy ? '读取中…' : '读取本地交付'}</Button>
+              {delivery ? <Button variant="solid" onClick={() => void importDelivery()} disabled={busy || deliveryBusy || delivery.rev !== task.task_rev}>上传为报告文件</Button> : null}
+            </div>
+            {deliveryError ? <p className="meta">{deliveryError}</p> : null}
+            {delivery ? (
+              <div className="meta" style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto' }}>
+                <div>本地交付 {delivery.id} · 任务版本 {delivery.rev}</div>
+                <div>{delivery.result}</div>
+              </div>
+            ) : null}
+          </Field>
+        ) : null}
         <FormError>{leaseIsLive(lease) ? error : LEASE_EXPIRED}</FormError>
         <FormFoot>
           <Button onClick={onClose}>{tr("取消", "Cancel")}</Button>
