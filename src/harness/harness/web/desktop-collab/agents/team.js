@@ -496,11 +496,6 @@ export function createTeamPanel({ api = window.neralAgents, sessionLabel, notify
       for (const message of incoming()) state.read.add(message.id);
       syncUnread();
     }
-    // 打开这一页只探测端口；真正的自检必须由用户点击触发。
-    if (view === 'freefall' && !state.ffLoaded) {
-      state.ffLoaded = true;
-      void runFreefall('status');
-    }
   }
 
   function stopPolling() {

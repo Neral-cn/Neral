@@ -7,6 +7,7 @@
 //   ERR_CRYPTO_ARGON2_NOT_SUPPORTED 时回退到 @noble/hashes 的纯 JS Argon2id。
 // - 输出只写入 desktop-collab/，不接触 desktop/out、exe版本库或已有发布记录。
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -181,6 +182,9 @@ function copyAssets() {
 }
 
 async function pack() {
+  execFileSync(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    ['-NoProfile','-File',path.join(collab,'agents/prepare-embedded.ps1')],
+    {windowsHide:true,stdio:'inherit'});
   const requireBuilder = requireDesktop('electron-builder');
   const electronVersion = requireDesktop('electron/package.json').version;
   const electronDist = path.join(desktop, 'node_modules', 'electron', 'dist');

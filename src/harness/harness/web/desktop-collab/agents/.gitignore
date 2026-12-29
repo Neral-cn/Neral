@@ -1,0 +1,4 @@
+/embedded-runtime/
+/native/*.exe
+/native/*.pdb
+__pycache__/

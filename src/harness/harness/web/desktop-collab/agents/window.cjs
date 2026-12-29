@@ -18,6 +18,18 @@ function createWorkbench(root, icon) {
   const team = createTeam({ledger:createLedger(root), context:()=>project, list:()=>manager.list()});
   const mailbox = createMailbox({handle:(id,payload)=>team.handle(id,payload)});
   const freefall = createFreefall();
+  const embedded = require('./embedded.cjs').createEmbedded({
+    active:()=>!closing && win && !win.isDestroyed() && win.isFocused(),
+    async confirm({title,text}) {
+      const answer=await dialog.showMessageBox(win,{
+        type:'question', title:'Neral · 本机操作',
+        message:'写入空白记事本？',
+        detail:'目标窗口　'+title+'\n\n写入以下文字\n'+text+'\n\n只执行一次，不保存文件。',
+        buttons:['取消','确认写入'],defaultId:0,cancelId:0,noLink:true,
+      });
+      return answer.response===1;
+    }
+  });
   const manager = createManager({ root, ...git, mailbox, spawnCli(options) {
     if (closing) throw Error('本地智能体窗口正在退出');
     return spawnCli(options);
@@ -49,6 +61,7 @@ function createWorkbench(root, icon) {
     wc.on('will-attach-webview', event => event.preventDefault());
     win.once('ready-to-show', () => win?.show());
     win.once('closed', () => {
+      embedded.clear();
       win = null; selected = null;
       Promise.resolve(freefall.stop()).catch(()=>{});
     });
@@ -79,6 +92,7 @@ function createWorkbench(root, icon) {
         e.senderFrame !== win.webContents.mainFrame || e.senderFrame.url !== page)
       throw Error('仅允许本机智能体窗口调用');
     switch (action) {
+      case 'embedded': return embedded.handle(id);
       case 'team': return team.handle('operator', id);
       case 'freefall':
         if (!['status','test','stop'].includes(id)) throw Error('未知桌面操作');

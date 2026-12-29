@@ -6,7 +6,7 @@
 //  任何失败 -> { "ok": false, "error": "中文原因" }
 //
 // 边界：只允许用户已经打开的「系统记事本」窗口，以及与本程序同目录的 NeralFixture.exe
-// 测试窗口。写入只通过 WM_SETTEXT 并 WM_GETTEXT 读回，不发送任何全局键鼠、
+// 测试窗口。只向空编辑框插入文字并 WM_GETTEXT 读回，不发送任何全局键鼠、
 // 不使用剪贴板、不截屏、不启动程序；文档内容既不读出口，也不出现在任何返回里。
 
 using System;
@@ -388,8 +388,11 @@ namespace Neral.Target
             if (name != "notepad.exe" && name != "notepad") return false;
             string full = path.ToLowerInvariant();
             string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows).ToLowerInvariant();
-            if (!string.IsNullOrEmpty(windows) && full.StartsWith(windows + "\\", StringComparison.Ordinal)) return true;
-            return full.Contains("\\windowsapps\\");
+            if (windows.Length > 0 && (full == windows + "\\notepad.exe" ||
+                full == windows + "\\system32\\notepad.exe" || full == windows + "\\syswow64\\notepad.exe")) return true;
+            string apps = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles).ToLowerInvariant();
+            return apps.Length > 0 && full.StartsWith(apps + "\\windowsapps\\microsoft.windowsnotepad_", StringComparison.Ordinal)
+                && full.EndsWith("__8wekyb3d8bbwe\\notepad\\notepad.exe", StringComparison.Ordinal);
         }
 
         private static bool IsLocalFixture(string path)
@@ -464,8 +467,6 @@ namespace Neral.Target
             Native.EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
             {
                 if (!Native.IsWindowVisible(hwnd) || !Native.IsWindowEnabled(hwnd)) return true;
-                string title = Title(hwnd);
-                if (title.Length == 0) return true;
                 uint pid;
                 Native.GetWindowThreadProcessId(hwnd, out pid);
                 if (pid == 0) return true;
@@ -475,12 +476,18 @@ namespace Neral.Target
                 if (IsSystemNotepad(path)) kind = "notepad";
                 else if (IsLocalFixture(path)) kind = "fixture";
                 if (kind == null) return true;
+                string title = Title(hwnd);
+                if (title.Length == 0) return true;
+                List<Candidate> fields = EditableFields(hwnd);
+                if (fields.Count != 1 || Native.SendMessageW(fields[0].Hwnd, Native.WM_GETTEXTLENGTH,
+                    IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero) return true;
                 long created = CreationTime(pid);
                 if (created == 0) return true;
                 found.Add(new TargetInfo
                 {
                     Hwnd = hwnd, Pid = pid, Created = created, Path = path,
-                    Title = title, Kind = kind, Id = MakeId(hwnd, pid, created, path),
+                    Title = title, Kind = kind, Id = MakeId(hwnd, pid, created, path + "|" + title)
+                        + "-" + fields[0].Hwnd.ToInt64().ToString("x"),
                 });
                 return true;
             }, IntPtr.Zero);
@@ -527,7 +534,10 @@ namespace Neral.Target
             Native.EnumChildWindows(hwnd, delegate(IntPtr child, IntPtr unused)
             {
                 if (!Native.IsWindowVisible(child) || !Native.IsWindowEnabled(child)) return true;
-                if (!IsEditClass(child)) return true;
+                  uint parentPid, childPid;
+                  Native.GetWindowThreadProcessId(hwnd, out parentPid);
+                  Native.GetWindowThreadProcessId(child, out childPid);
+                  if (childPid == 0 || childPid != parentPid || !IsEditClass(child)) return true;
                 long style = Native.Style(child);
                 if ((style & Native.ES_MULTILINE) == 0) return true;     // 必须多行
                 if ((style & Native.ES_READONLY) != 0) return true;      // 必须可编辑
@@ -567,10 +577,16 @@ namespace Neral.Target
             if (candidates.Count > 1) return Failure("目标窗口存在多个可编辑文本框，无法唯一确定");
 
             Candidate field = candidates[0];
-            string current = CurrentText(field);
-            if (current.Length != 0) return Failure("目标文本框已有内容，拒绝覆盖");
+            if (Native.SendMessageW(field.Hwnd, Native.WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero)
+                return Failure("目标文本框已有内容，拒绝覆盖");
+            if (!id.EndsWith("-" + field.Hwnd.ToInt64().ToString("x"), StringComparison.Ordinal)
+                || Title(target.Hwnd) != target.Title) return Failure("目标标签页已变化");
 
-            Native.SendMessageW(field.Hwnd, Native.WM_SETTEXT, IntPtr.Zero, text);
+            // Clear any selection and insert with undo support. Never replace a document.
+            Native.SendMessageW(field.Hwnd, 0x00B1, IntPtr.Zero, IntPtr.Zero); // EM_SETSEL
+            if (Native.SendMessageW(field.Hwnd, Native.WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero)
+                return Failure("文档已变化，取消写入");
+            Native.SendMessageW(field.Hwnd, 0x00C2, new IntPtr(1), text); // EM_REPLACESEL
 
             // 读回校验：只比较是否相等，绝不把内容放回响应。
             string after = CurrentText(field);

@@ -61,6 +61,7 @@ export function initEmbedded() {
   }
 
   function forgetPreview() {
+    if(ticket) void window.neralAgents.embedded({op:'cancel'}).catch(()=>{});
     ticket = null;
     previewTitle.textContent = '';
     previewText.textContent = '';
@@ -123,6 +124,7 @@ export function initEmbedded() {
         setStatus('未找到已打开的空白记事本，请先打开一个后刷新。');
         return;
       }
+      target.prepend(placeholder('请选择记事本窗口'));
       target.selectedIndex = 0;
       setStatus(`找到 ${target.options.length} 个目标，请选择后预览。`);
     });
@@ -130,7 +132,7 @@ export function initEmbedded() {
 
   async function preview() {
     if (busy || !target.value) return;
-    const draft = text.value.trim();
+    const draft = text.value;
     if (!draft || draft.length > MAX_TEXT) {
       showError(`请输入 1 到 ${MAX_TEXT} 字的单行文字`);
       update();
@@ -168,8 +170,8 @@ export function initEmbedded() {
         return;
       }
       if (result.verified !== true) throw new Error('写入未通过系统校验');
-      ticket = null;
-      previewBox.hidden = true;
+      forgetPreview();
+      text.value = '';
       setStatus('已写入并通过校验。');
     });
   }
@@ -183,7 +185,11 @@ export function initEmbedded() {
     if (!busy) invalidate('预览已取消。');
   });
 
-  if (panel) panel.addEventListener('close', () => invalidate('面板已关闭，预览已作废。'));
+  if (panel) panel.addEventListener('close', () => {
+    text.value = '';
+    target.replaceChildren(placeholder('请刷新记事本'));
+    invalidate('面板已关闭，预览已作废。');
+  });
   if (section && typeof MutationObserver === 'function') {
     new MutationObserver(() => {
       if (section.hidden) invalidate('已离开 Freefall 页，预览已作废。');
