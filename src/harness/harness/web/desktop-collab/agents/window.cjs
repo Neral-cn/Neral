@@ -31,7 +31,7 @@ function createWorkbench(root, icon) {
     if (win && !win.isDestroyed() && win.webContents.getURL() === page) win.webContents.send('neral:agents:pet', intent);
   }
   function pipeState(state) {
-    if (!['listen','think','wait','done','blocked','idle'].includes(state)) return;
+    if (!['listen','think','speak','wait','done','blocked','idle'].includes(state)) return;
     try { companion?.state?.(state); } catch { /* companion 不可用时忽略 */ }
     sendWorkbench({ type: 'swarm-state', state });
   }
@@ -165,7 +165,7 @@ function createWorkbench(root, icon) {
       case 'pet': {
         if (!companion) return { ok: false, error: 'companion 模块未就绪' };
         const op = id && typeof id === 'object' ? id.op : null;
-        if (!['show','hide'].includes(op)) return { ok: false, error: '未知桌宠操作' };
+        if (!['show','hide','status'].includes(op)) return { ok: false, error: '未知桌宠操作' };
         return companion.handle({ op });
       }
       case 'team': return team.handle('operator', id);
