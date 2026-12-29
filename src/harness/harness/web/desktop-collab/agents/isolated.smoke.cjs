@@ -9,6 +9,11 @@ const dir = archive ? path.join(archive,'agents') : __dirname;
 const { createFreefall } = require(path.join(dir,'freefall.cjs'));
 app.on('window-all-closed',()=>{});
 app.whenReady().then(async()=>{
+  const {mailToolPath} = require(path.join(dir,'cli.cjs'));
+  const mail = mailToolPath();
+  assert.ok(fs.existsSync(mail));
+  if (archive) assert.equal(mail,path.resolve(archive+'.unpacked','agents','neral-mail.cjs'));
+  console.log('PASS mailbox path',mail);
   const adapter = createFreefall();
   const result = await adapter.test();
   console.log(result);

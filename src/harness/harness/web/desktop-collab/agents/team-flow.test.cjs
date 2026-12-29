@@ -23,7 +23,8 @@ test('两个独立 CLI 子进程通过本机管道提问、回复、委派和交
   }
   async function run(who,op,...options){
     const args=op==='list'?[]:['--request-id',id(),...options];
-    const {stdout}=await exec(process.execPath,[path.join(__dirname,'neral-mail.cjs'),op,...args],{
+    const script = process.env.NERAL_QA_UNPACKED_MAIL || path.join(__dirname,'neral-mail.cjs');
+    const {stdout}=await exec(process.execPath,[script,op,...args],{
       env:{SystemRoot:process.env.SystemRoot,...env.get(who)},windowsHide:true,timeout:4500
     });
     const response=JSON.parse(stdout);
