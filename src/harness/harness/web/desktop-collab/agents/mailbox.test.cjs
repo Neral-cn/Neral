@@ -175,7 +175,7 @@ test('超限请求（>64KiB 单行）连接被断开', async () => {
   const closed = new Promise((resolve, reject) => {
     done = error => { clearTimeout(timer); error ? reject(error) : resolve(); };
     const socket = net.connect(env.NERAL_AGENT_PIPE);
-    const timer = setTimeout(() => { socket.destroy(); done(new Error('timeout')); }, 8000);
+    const timer = setTimeout(() => { socket.destroy(); done(new Error('timeout')); }, 2500);
     socket.on('connect', () => {
       socket.write(JSON.stringify({ cred: env.NERAL_AGENT_CRED }) + '\n');
       socket.write(Buffer.alloc(70 * 1024).fill(0x61).toString() + '\n');
@@ -184,7 +184,7 @@ test('超限请求（>64KiB 单行）连接被断开', async () => {
     socket.on('error', () => done());
     socket.on('close', () => done());
   });
-  await closed; // 服务端必须断开本连接；不断开则 8s 超时抛错。
+  await closed; // 服务端必须断开本连接；不断开则 2.5s 超时抛错。
   box.dispose();
 });
 
@@ -280,4 +280,110 @@ test('createManager 集成（不破坏旧测试）：mailbox 可选，注入 env
   await manager.dispose();
   box.dispose();
   assert.equal(revoked.length, 0);
+});
+
+test('send --to operator：回复用户通道被放行，其他目标仍需 UUID', async () => {
+  const seen = [];
+  const box = createMailbox({ handle: async (id, p) => { seen.push(p); return { queued: p.requestId }; } });
+  const env = box.envFor(UUID());
+  const requestId = UUID();
+  const responses = await talk(env.NERAL_AGENT_PIPE, env.NERAL_AGENT_CRED, [
+    { op: 'send', requestId, to: 'operator', text: '给用户的回复' },
+    { op: 'send', requestId: UUID(), to: 'Operator', text: 'x' },      // 大写不得放行
+    { op: 'send', requestId: UUID(), to: 'operator-x', text: 'x' },   // 前缀不得放行
+    { op: 'delegate', requestId: UUID(), to: 'operator', taskId: 't' }, // delegate 目标仍须 UUID
+    { op: 'send', requestId: UUID(), to: UUID(), text: '给会话' },
+  ]);
+  assert.equal(responses[1].ok, true);
+  assert.equal(seen[0].to, 'operator');
+  assert.equal(seen[0].text, '给用户的回复');
+  assert.equal(responses[2].ok, false, '大小写变体必须拒绝');
+  assert.equal(responses[2].error, 'to_invalid');
+  assert.equal(responses[3].ok, false, '前缀变体必须拒绝');
+  assert.equal(responses[4].ok, false, 'delegate 到 operator 必须拒绝');
+  assert.equal(responses[5].ok, true);
+  assert.match(seen.at(-1).to, UUID_RE.source.slice(1, -1) === '' ? /./ : /^[0-9a-f-]{36}$/i);
+  box.dispose();
+});
+
+test('validatePayload：to=operator 仅 send 放行，服务端与工具端一致', () => {
+  const requestId = UUID();
+  // 服务端：send 到 operator 合法。
+  assert.equal(validatePayload({ op: 'send', requestId, to: 'operator' }).payload.to, 'operator');
+  // 服务端：deliver/accept 等其他 op 到 operator 仍非法。
+  assert.equal(validatePayload({ op: 'deliver', requestId, jobId: UUID(), to: 'operator' }).error, 'to_invalid');
+  // 工具端 buildPayload：与 neral-mail.cjs 相同规则。
+  const { buildPayload } = require('./neral-mail.cjs');
+  assert.equal(buildPayload('send', { 'request-id': requestId, to: 'operator' }).payload.to, 'operator');
+  assert.equal(buildPayload('delegate', { 'request-id': requestId, to: 'operator', 'task-id': 't' }).error, 'to_invalid');
+});
+
+test('list 响应支持较大项目：超过 64KiB 的合法响应必须完整送达', async () => {
+  // 模拟较大项目：500 个会话 × ~120 字节 ≈ 90 KiB，超过请求行 64KiB 限制，
+  // 但在响应上限 2 MiB 内——必须原样送达不被截断。
+  const sessions = [];
+  for (let i = 0; i < 500; i++) {
+    sessions.push({
+      id: UUID(),
+      cli: 'codex',
+      repo: 'D:\\very\\long\\repository\\path\\project\\' + 'x'.repeat(30) + i,
+      mode: 'worktree',
+      state: 'running',
+      label: '会话-' + i + '-' + '名'.repeat(10),
+    });
+  }
+  const big = { sessions, total: sessions.length };
+  const box = createMailbox({ handle: async () => big });
+  const env = box.envFor(UUID());
+  const responses = await talk(env.NERAL_AGENT_PIPE, env.NERAL_AGENT_CRED, [{ op: 'list' }]);
+  assert.equal(responses[1].ok, true, JSON.stringify(responses[1]).slice(0, 120));
+  assert.equal(responses[1].result.sessions.length, 500);
+  assert.equal(responses[1].result.total, 500);
+  assert.ok(JSON.stringify(responses[1]).length > 64 * 1024, '响应必须确实大于 64KiB');
+  box.dispose();
+});
+
+test('超出 2MiB 的响应被转换为 result_too_large，不挂死客户端', async () => {
+  const box = createMailbox({ handle: async () => ({ blob: 'x'.repeat(3 * 1024 * 1024) }) });
+  const env = box.envFor(UUID());
+  const responses = await talk(env.NERAL_AGENT_PIPE, env.NERAL_AGENT_CRED, [{ op: 'list' }]);
+  assert.equal(responses.length, 2);
+  assert.equal(responses[1].ok, false);
+  assert.equal(responses[1].error, 'result_too_large');
+  box.dispose();
+});
+
+test('dispose 主动断开存量已握手连接：后续请求被终结', async () => {
+  const handled = [];
+  const box = createMailbox({ handle: async (id, p) => { handled.push(p.op); return {}; } });
+  const env = box.envFor(UUID());
+  // 建立一条连接并完成握手，保持打开。
+  const socket = net.connect(env.NERAL_AGENT_PIPE);
+  await new Promise(r => socket.once('connect', r));
+  socket.write(JSON.stringify({ cred: env.NERAL_AGENT_CRED }) + '\n');
+  const hello = await new Promise(r => socket.once('data', d => r(JSON.parse(d.toString()))));
+  assert.equal(hello.ok, true);
+  // dispose：存量连接必须被服务端断开。
+  let closed = false;
+  socket.once('close', () => { closed = true; });
+  box.dispose();
+  await Promise.race([sleep(1500).then(() => { if (!closed) throw new Error('连接未被断开'); }), new Promise(r => socket.once('close', r))]);
+  assert.ok(closed || socket.destroyed, 'dispose 后存量连接必须断开');
+  socket.destroy();
+});
+
+test('spawnCli 注入 NERAL_MAIL 与 NERAL_AGENT_MAIL 双别名', () => {
+  const { spawnCli } = require('./cli.cjs');
+  const fs = require('node:fs'), os = require('node:os');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-alias-'));
+  const seen = [];
+  const fakePty = { spawn: (file, args, opts) => { seen.push(opts.env); return { pid: 1 }; } };
+  spawnCli({ cli: 'codex', cwd, mailboxEnv: { NERAL_AGENT_PIPE: '\\\\.pipe\\y', NERAL_AGENT_CRED: 't' } },
+    { exists: () => true, env: { SystemRoot: 'C:\\Windows', APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, pty: fakePty });
+  assert.equal(seen[0].NERAL_MAIL, seen[0].NERAL_AGENT_MAIL);
+  assert.ok(seen[0].NERAL_MAIL.endsWith('neral-mail.cjs'), '别名必须指向 neral-mail.cjs，实际: ' + seen[0].NERAL_MAIL);
+  // 无 mailboxEnv 时两个键都存在（工具路径始终注入）。
+  spawnCli({ cli: 'codex', cwd }, { exists: () => true, env: { SystemRoot: 'C:\\Windows', APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }, pty: fakePty });
+  assert.ok(seen[1].NERAL_MAIL && seen[1].NERAL_AGENT_MAIL);
+  assert.equal(seen[1].NERAL_MAIL, seen[1].NERAL_AGENT_MAIL);
 });

@@ -17,9 +17,15 @@ const crypto = require('node:crypto');
 //   { cred, payload }
 // 服务端回一行 JSON：{ ok: true, result } 或 { ok: false, error }，然后保持连接
 // 可继续下一请求；客户端关闭连接即结束。凭据校验失败立即断开且不回显任何信息。
+// 请求行限 64 KiB；响应单行限 2 MiB——list 要能装下较大项目（数百会话 ×
+// 每条数十字节仍远小于此），同时防止 handle 异常膨胀无限输出。
 const MAX_LINE = 64 * 1024;
+const MAX_RESPONSE = 2 * 1024 * 1024;
 const OPS = new Set(['list', 'send', 'delegate', 'accept', 'deliver']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// to 的两个合法取值形状：会话 UUID，或固定字面量 'operator'（回复用户通道，
+// 由注入的 handle 解释；服务端只放行取值形状，不做语义）。
+const TO_OPERATOR = 'operator';
 
 function pipeName() {
   // 管道名含随机后缀，避免与其他 Neral 实例或嗅探者猜测冲突；本机内仍可枚举，
@@ -41,7 +47,8 @@ function validatePayload(raw) {
   if (typeof requestId !== 'string' || !UUID_RE.test(requestId)) return { error: 'requestId_invalid' };
   payload.requestId = requestId;
   if (to !== undefined) {
-    if (typeof to !== 'string' || !UUID_RE.test(to)) return { error: 'to_invalid' };
+    // 会话目标必须 UUID；唯一例外是 'operator' 字面量（回复用户）。
+    if (typeof to !== 'string' || (!UUID_RE.test(to) && to !== TO_OPERATOR)) return { error: 'to_invalid' };
     payload.to = to;
   }
   if (text !== undefined) {
@@ -75,6 +82,7 @@ function createMailbox({ handle } = {}) {
   if (typeof handle !== 'function') throw new TypeError('handle required');
   const creds = new Map(); // sessionId -> { token, since }
   const sessions = new Map(); // token -> sessionId（凭据 -> 会话，禁止反向自报）
+  const connections = new Set(); // 存量已接受连接；dispose 时全部断开。
   let server = null;
   let disposed = false;
   const path = pipeName();
@@ -101,10 +109,14 @@ function createMailbox({ handle } = {}) {
     disposed = true;
     for (const [, entry] of creds) sessions.delete(entry.token);
     creds.clear();
+    // 主动断开全部存量连接：客户端读到 EOF/重置自行退出，不遗留可继续
+    // 握手或发请求的半开管道。之后关监听。
+    for (const socket of [...connections]) {
+      try { socket.destroy(); } catch { /* 已断开 */ }
+    }
+    connections.clear();
     if (server) {
       server.close();
-      // 拒绝所有已连接套接字的后续请求：以关闭服务端为准，存量连接由客户端
-      // 读到 EOF 自行退出；不强制销毁对端（避免撕裂半写）。
       server = null;
     }
   }
@@ -114,17 +126,32 @@ function createMailbox({ handle } = {}) {
     let buffer = Buffer.alloc(0);
     let authed = false;
     let authedId = null;
+    // 清理登记：dispose 时主动断开所有存量连接（否则已握手的连接还能继续
+    // 发请求；服务端虽已拒绝新握手，但旧连接必须随退出一并终结）。
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
 
     const respond = value => {
       if (socket.destroyed) return;
+      let line;
       try {
-        socket.write(JSON.stringify(value) + '\n');
+        line = JSON.stringify(value);
+      } catch {
+        line = JSON.stringify({ ok: false, error: 'result_not_serializable' });
+      }
+      if (line.length > MAX_RESPONSE) {
+        line = JSON.stringify({ ok: false, error: 'result_too_large' });
+      }
+      try {
+        socket.write(line + '\n');
       } catch {
         socket.destroy();
       }
     };
 
+    // dispose 期间到来的请求：拒绝且不再调用 handle。
     socket.on('data', chunk => {
+      if (disposed) { socket.destroy(); return; }
       buffer = Buffer.concat([buffer, chunk]);
       if (buffer.length > MAX_LINE * 2) {
         // 超限防护：未按协议发短行的连接直接断开。
@@ -169,10 +196,11 @@ function createMailbox({ handle } = {}) {
         Promise.resolve()
           .then(() => handle(authedId, checked.payload))
           .then(result => {
-            // handle 的 result 必须可 JSON 序列化（由实现方保证）；此处兜底。
+            if (disposed || socket.destroyed) return;
             respond({ ok: true, result: result === undefined ? null : result });
           })
           .catch(error => {
+            if (disposed || socket.destroyed) return;
             respond({ ok: false, error: error && error.message ? String(error.message).slice(0, 200) : 'handle_failed' });
           });
       }
@@ -187,4 +215,4 @@ function createMailbox({ handle } = {}) {
   return { envFor, revoke, dispose, pipePath: path, sessions: { size: () => sessions.size } };
 }
 
-module.exports = { createMailbox, validatePayload, OPS, MAX_LINE };
+module.exports = { createMailbox, validatePayload, OPS, MAX_LINE, MAX_RESPONSE, TO_OPERATOR };

@@ -21,6 +21,7 @@ const net = require('node:net');
 
 const PIPE = process.env.NERAL_AGENT_PIPE;
 const CRED = process.env.NERAL_AGENT_CRED;
+const MAIL_TOOL_HINT = process.env.NERAL_MAIL || process.env.NERAL_AGENT_MAIL;
 const MAX_LINE = 64 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,11 +32,12 @@ const HELP = `neral-mail · Neral 会话受限消息工具
 
 操作：
   list                          列出可寻址的会话
-  send --request-id UUID [--to UUID] --text 文本
+  send --request-id UUID [--to 目标] --text 文本
   delegate --request-id UUID --to UUID --task-id 任务 --rev 数字
   accept --request-id UUID --job UUID
   deliver --request-id UUID --job UUID [--text 文本] [--reply-to UUID]
 
+目标 --to：会话 UUID，或字面量 operator（把消息回复给用户；delegate 仍需 UUID）。
 参数也可用 --request-id=UUID 形式。文本不超过 16 KiB。requestId 必须是 UUID。
 示例：node neral-mail.cjs test`;
 
@@ -46,10 +48,20 @@ function out(value, code) {
 
 function parseArgs(argv) {
   const flags = {};
-  for (const item of argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const item = argv[i];
+    if (!item.startsWith('--')) continue; // 位置参数（已由命令名消费）忽略
     const m = /^--([a-z-]+)(?:=(.*))?$/.exec(item);
     if (!m) return { error: 'bad_flag:' + item };
-    flags[m[1]] = m[2] !== undefined ? m[2] : true;
+    if (m[2] !== undefined) {
+      flags[m[1]] = m[2];
+    } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+      // --key value 空格形式：下一个非 -- 项作为该键的值。
+      flags[m[1]] = argv[i + 1];
+      i += 1;
+    } else {
+      flags[m[1]] = true; // 布尔开关
+    }
   }
   return { flags };
 }
@@ -122,7 +134,9 @@ function buildPayload(op, flags) {
   payload.requestId = requestId;
   if (op !== 'list') {
     if (flags.to !== undefined) {
-      if (typeof flags.to !== 'string' || !UUID_RE.test(flags.to)) return { error: 'to_invalid' };
+      // 目标：会话 UUID；send 另允许字面量 operator（回复用户）。
+      const isOperator = op === 'send' && flags.to === 'operator';
+      if (typeof flags.to !== 'string' || (!UUID_RE.test(flags.to) && !isOperator)) return { error: 'to_invalid' };
       payload.to = flags.to;
     }
     if (flags.text !== undefined) {
