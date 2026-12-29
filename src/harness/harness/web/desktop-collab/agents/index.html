@@ -10,10 +10,18 @@
   <link rel="stylesheet" href="./ui.css">
   <link rel="stylesheet" href="./team.css">
   <link rel="stylesheet" href="./embedded.css">
+  <link rel="stylesheet" href="./control.css">
 </head>
 <body class="ag-app is-empty">
   <aside>
-    <header><img src="../dist/neral-horizontal-ink.svg" alt="Neral"><button type="button" id="team-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="team-panel">协作</button></header>
+    <header>
+      <img src="../dist/neral-horizontal-ink.svg" alt="Neral">
+      <div class="ag-header-actions">
+        <button type="button" id="control-toggle" class="control-entry" aria-haspopup="dialog" aria-expanded="false" aria-controls="control-panel">桌面操控</button>
+        <button type="button" id="control-stop" class="control-emergency" title="停止当前桌面操控">停止</button>
+        <button type="button" id="team-toggle" aria-haspopup="dialog" aria-expanded="false" aria-controls="team-panel">协作</button>
+      </div>
+    </header>
     <section id="empty">
       <h1>多智能体工作台</h1>
     </section>
@@ -149,6 +157,77 @@
           </div>
         </div>
       </section>
+    </div>
+  </dialog>
+  <dialog id="control-panel" class="control-panel" aria-labelledby="control-title">
+    <header class="control-head">
+      <div class="control-head-main">
+        <h2 id="control-title">桌面操控</h2>
+        <p class="control-muted" id="control-summary">选择窗口，查看可操作控件；预览并确认后才会执行。</p>
+      </div>
+      <div class="control-head-actions">
+        <button type="button" id="control-stop-panel" class="control-emergency" title="停止当前桌面操控">停止</button>
+        <button type="button" id="control-pet" aria-pressed="false">唤出 Neral 娘</button>
+        <button type="button" data-control-close>关闭</button>
+      </div>
+    </header>
+    <div class="control-body">
+      <p class="control-error" id="control-error" role="alert" hidden></p>
+      <section class="control-section">
+        <h3>目标窗口</h3>
+        <div class="control-row">
+          <button type="button" id="control-list">刷新窗口</button>
+          <label for="control-target">窗口</label>
+          <select id="control-target" aria-label="选择要操控的窗口">
+            <option value="" selected disabled>点击“刷新窗口”加载</option>
+          </select>
+          <button type="button" id="control-inspect">读取控件</button>
+        </div>
+      </section>
+      <section class="control-section">
+        <h3>可操作控件</h3>
+        <div id="control-controls" class="control-controls">
+          <p class="control-empty">选择窗口后读取控件。</p>
+        </div>
+      </section>
+      <div class="control-tabs" role="tablist" aria-label="操作方式">
+        <button type="button" class="is-active" role="tab" data-control-mode="manual" aria-selected="true">手动</button>
+        <button type="button" role="tab" data-control-mode="natural" aria-selected="false">自然中文</button>
+      </div>
+      <section class="control-pane" data-control-pane="manual">
+        <div class="control-row">
+          <label for="control-key">控件</label>
+          <select id="control-key"><option value="" selected disabled>先读取控件</option></select>
+          <label for="control-action">动作</label>
+          <select id="control-action"><option value="" selected disabled>选择动作</option></select>
+        </div>
+        <div class="control-row">
+          <label for="control-text">文字</label>
+          <input id="control-text" type="text" maxlength="500" autocomplete="off" placeholder="setValue 或 select 时填写">
+        </div>
+        <div class="control-actions">
+          <button type="button" id="control-preview-manual" class="control-primary">预览手动操作</button>
+        </div>
+      </section>
+      <section class="control-pane" data-control-pane="natural" hidden>
+        <label class="control-muted" for="control-instruction">用一句中文说明要做什么</label>
+        <textarea id="control-instruction" rows="3" maxlength="500" placeholder="例如：在搜索框输入今天天气并点击搜索"></textarea>
+        <div class="control-actions">
+          <button type="button" id="control-voice" class="control-voice" aria-pressed="false">按住说话</button>
+          <span class="control-muted" id="control-voice-status" role="status" aria-live="polite">语音待机</span>
+          <button type="button" id="control-preview-natural" class="control-primary">预览指令</button>
+        </div>
+      </section>
+      <section class="control-section control-preview" id="control-preview-box" hidden>
+        <h3>预览</h3>
+        <p class="control-muted">摘要：<strong id="control-preview-summary"></strong></p>
+        <ol id="control-preview-steps"></ol>
+        <p class="control-muted">确认后才会执行；系统会按本机确认策略处理，不会自动运行。</p>
+      </section>
+      <div class="control-actions control-run">
+        <button type="button" id="control-apply" class="control-primary" disabled>确认执行</button>
+        <span class="control-muted" id="control-status" role="status" aria-live="polite"></span>
+      </div>
     </div>
   </dialog>
   <div class="ag-toast" id="toast" role="status" hidden></div>

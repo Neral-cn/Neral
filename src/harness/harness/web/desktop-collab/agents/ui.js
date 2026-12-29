@@ -2,6 +2,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createTeamPanel } from './team.js';
 import { initEmbedded } from './embedded.js';
+import { initControl } from './control.js';
 
 const api = window.neralAgents;
 const paper = {
@@ -660,6 +661,7 @@ async function init() {
   buildPanes();
   createTeamPanel({ api, sessionLabel, notify: toast });
   initEmbedded();
+  initControl();
   if (!api || typeof api.onEvent !== 'function') {
     unavailable();
     return;
