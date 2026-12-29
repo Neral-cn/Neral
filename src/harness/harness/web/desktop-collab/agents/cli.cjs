@@ -53,19 +53,29 @@ const defaultLocate = id => new Promise(resolve => {
 
 // Allowlisted environment: system basics, user directories (so each CLI finds
 // its own login), proxies and terminal hints. Everything else - API keys,
-// tokens, NODE_OPTIONS, ELECTRON_* - is dropped.
+// tokens, NODE_OPTIONS, ELECTRON_* - is dropped. P1 会话邮箱变量
+// (NERAL_AGENT_PIPE / NERAL_AGENT_CRED) 不在全局白名单：只经 spawnCli 的
+// mailbox env 参数按会话注入，避免其他 CLI 进程意外携带他人凭据。
 const ENV_ALLOW = ['SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATHEXT', 'OS',
   'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PATH',
   'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH',
   'PUBLIC', 'ALLUSERSPROFILE', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
   'LANG', 'LC_ALL', 'TERM', 'COLORTERM', 'NO_COLOR'];
 const PROXY_VARS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY'];
+// P1 邮箱专用键：值均为宿主生成（管道路径 + 随机会话凭据），不含任何宿主机密。
+const ENV_MAILBOX = ['NERAL_AGENT_PIPE', 'NERAL_AGENT_CRED'];
 
-function cliEnvironment(env) {
+function cliEnvironment(env, extra) {
   const clean = {};
   for (const key of ENV_ALLOW) if (typeof env[key] === 'string' && env[key]) clean[key] = env[key];
   for (const key of [...PROXY_VARS, ...PROXY_VARS.map(v => v.toLowerCase())]) {
     if (typeof env[key] === 'string' && env[key]) clean[key] = env[key];
+  }
+  // 会话受限注入：仅接受键白名单内、字符串值的小量环境项。
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    for (const key of ENV_MAILBOX) {
+      if (typeof extra[key] === 'string' && extra[key]) clean[key] = extra[key];
+    }
   }
   // A "dumb" TERM (common in non-interactive host shells) makes CLI TUIs
   // refuse or degrade; force a real terminal type for ConPTY sessions.
@@ -127,7 +137,20 @@ function loadPty() {
   catch { throw new Error('node_pty_missing'); }
 }
 
-function spawnCli({ cli, cwd, cols, rows } = {}, options = {}) {
+// P1 助手工具（neral-mail.cjs）的实际磁盘路径。打包后本文件位于 asar 内，
+// 子进程的 CLI 无法读 asar 内的脚本；若构建配置把 agents/ 解包到
+// app.asar.unpacked（package.json 由队长管理），则优先取解包路径。
+function mailToolPath() {
+  const self = __filename;
+  const inAsar = path.basename(path.dirname(self)) === 'app.asar';
+  if (inAsar && process.resourcesPath) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'agents', 'neral-mail.cjs');
+    if (fs.existsSync(unpacked)) return unpacked;
+  }
+  return path.join(path.dirname(self), 'neral-mail.cjs');
+}
+
+function spawnCli({ cli, cwd, cols, rows, mailboxEnv } = {}, options = {}) {
   if (!byId.has(cli)) throw new Error('cli_unknown');
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new Error('cwd_invalid');
   const exists = options.exists || (p => fs.existsSync(p));
@@ -139,10 +162,14 @@ function spawnCli({ cli, cwd, cols, rows } = {}, options = {}) {
   const height = Number.isSafeInteger(rows) && rows >= 5 && rows <= 300 ? rows : 24;
   const pty = options.pty || loadPty();
   const target = launchTarget(launcher);
+  const clean = cliEnvironment(env, mailboxEnv);
+  // P1：把受限消息工具的磁盘路径放进环境，供 CLI 的工具执行机制调用。
+  // 与凭据一样只进入本进程 env；值是宿主生成的本地路径，无秘密。
+  clean.NERAL_AGENT_MAIL = mailToolPath();
   return pty.spawn(target.file, target.args, {
     name: 'xterm-256color', cwd, cols: width, rows: height,
-    env: cliEnvironment(env), useConpty: true, useConptyDll: true,
+    env: clean, useConpty: true, useConptyDll: true,
   });
 }
 
-module.exports = { detectClis, spawnCli, cliEnvironment };
+module.exports = { detectClis, spawnCli, cliEnvironment, mailToolPath };

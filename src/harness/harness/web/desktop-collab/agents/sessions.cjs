@@ -58,9 +58,12 @@ async function writeState(file, records) {
   }
 }
 
-// createManager({root,emit,spawnCli,createWorktree,inspectRepo,statusWorktree})
+// createManager({root,emit,spawnCli,createWorktree,inspectRepo,statusWorktree,mailbox})
 // 管理器只负责会话生命周期、输出回放和持久元数据；工作区与进程由注入的依赖完成。
-function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, statusWorktree } = {}) {
+// P1：可选 mailbox（createMailbox 实例）。提供时每个会话在 start 时经
+// mailbox.envFor(id) 签发受限凭据并经 spawnCli({mailboxEnv}) 注入；会话退出
+// （finish/stop/dispose）立即 mailbox.revoke(id) 撤销凭据。
+function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, statusWorktree, mailbox } = {}) {
   if (typeof root !== 'string' || !root) throw new TypeError('root required');
   const stateFile = path.join(root, STATE_FILE);
   const records = new Map(); // id -> 持久记录
@@ -130,6 +133,10 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
       entry.pty.removeListener?.('exit', entry.onExit);
     }
     live.delete(id);
+    // P1：会话退出立即撤销邮箱凭据（无论成败路径）。
+    if (mailbox && typeof mailbox.revoke === 'function') {
+      try { mailbox.revoke(id); } catch { /* 撤销失败不阻断收尾 */ }
+    }
     if (!record) return null;
     // 已被标记为 interrupted 的记录保留该语义，不覆盖成 exited。
     if (record.state === 'running') {
@@ -166,6 +173,10 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
           record.state = 'exited';
           record.exitCode = null;
         }
+        // P1：逐一撤销仍存活的会话凭据。
+        if (mailbox && typeof mailbox.revoke === 'function') {
+          try { mailbox.revoke(id); } catch { /* 同上 */ }
+        }
       }
       live.clear();
       await writes.get(stateFile);
@@ -198,6 +209,15 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
       // 先登记，失败时也能在 list 中看到并把状态收敛为 exited。
       records.set(id, record);
 
+      // P1 邮箱：签发本会话受限凭据；失败即清理登记，不留下 running 幽灵。
+      let mailboxEnv = null;
+      try {
+        if (mailbox && typeof mailbox.envFor === 'function') mailboxEnv = mailbox.envFor(id);
+      } catch (error) {
+        records.delete(id);
+        throw error;
+      }
+
       try {
         if (disposed) throw new Error('disposed');
         if (direct) {
@@ -215,7 +235,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
         if (disposed) throw new Error('disposed');
 
         if (typeof spawnCli !== 'function') throw new Error('spawnCli required');
-        const pty = spawnCli({ cli, cwd: record.cwd, cols, rows });
+        const pty = spawnCli({ cli, cwd: record.cwd, cols, rows, mailboxEnv });
         const entry = { pty, replay: [], onExit: null };
         live.set(id, entry);
 
@@ -232,6 +252,7 @@ function createManager({ root, emit, spawnCli, createWorktree, inspectRepo, stat
         return view;
       } catch (error) {
         live.delete(id);
+        if (mailbox && typeof mailbox.revoke === 'function') mailbox.revoke(id);
         record.state = 'exited';
         record.exitCode = null;
         await persist();
