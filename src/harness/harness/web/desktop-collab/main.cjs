@@ -137,6 +137,29 @@ function clearAgentsContext() {
   return applyAgentsContext(null);
 }
 
+// 交付摘要的入参形状：恰好三个键，项目/任务 id 限字符集，rev 必须是安全非负整数。
+const DELIVERY_KEYS = Object.freeze(['projectId', 'rev', 'taskId']);
+const DELIVERY_ID = /^[\w.:@+-]{1,128}$/;
+const DELIVERY_LIMIT = 64 * 1024;
+
+function deliveryRequest(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length !== DELIVERY_KEYS.length || keys.some(key => !DELIVERY_KEYS.includes(key))) return null;
+  const { projectId, taskId, rev } = value;
+  if (typeof projectId !== 'string' || !DELIVERY_ID.test(projectId)) return null;
+  if (typeof taskId !== 'string' || !DELIVERY_ID.test(taskId)) return null;
+  if (!Number.isSafeInteger(rev) || rev < 0) return null;
+  return { projectId, taskId, rev };
+}
+
+// 当前快照里可读的只有：同一个项目、同一任务、同一版本。
+function deliveryTask(projectId, taskId, rev) {
+  if (!agentsContext || agentsContext.id !== projectId) return null;
+  const task = agentsContext.tasks.find(item => item.id === taskId);
+  return task && task.rev === rev ? task : null;
+}
+
 function openAgents(context) {
   if (silent || stopping) return false;
   localAgents ??= require('./agents/window.cjs').createWorkbench(path.join(dataDir,'agents'), iconPath());
@@ -389,6 +412,59 @@ ipcMain.handle('neral:agents-context', (event, context) => {
   if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
   applyAgentsContext(checked.value);
   return true;
+});
+
+// 项目审核桥接：只读「本机已批准且同版本」的交付摘要，且必须由用户在弹出的原生框里明确同意。
+ipcMain.handle('neral:read-delivery', async (event, request) => {
+  const contents = win?.webContents;
+  if (!contents || stopping || silent || !win || win.isDestroyed() ||
+      event.sender !== contents || !event.senderFrame || event.senderFrame !== contents.mainFrame) return null;
+  const page = new URL(event.senderFrame.url);
+  if (![localUrl, workbenchUrl()].some(url => new URL(url).origin === page.origin)) return null;
+  const input = deliveryRequest(request);
+  if (!input) return null;
+  if (routeProjectId(page.hash) !== input.projectId) return null;
+  const task = deliveryTask(input.projectId, input.taskId, input.rev);
+  if (!task) return null;
+  if (!localAgents || typeof localAgents.readDelivery !== 'function') return null;
+
+  let delivery = null;
+  try {
+    delivery = await localAgents.readDelivery(input.projectId, input.taskId, input.rev);
+  } catch (error) {
+    console.error('[agents]', error && error.message);
+    return null;
+  }
+  if (!delivery || typeof delivery !== 'object' || Array.isArray(delivery)) return null;
+  const { id, result, rev } = delivery;
+  if (typeof id !== 'string' || !id || id.length > 128) return null;
+  if (typeof result !== 'string' || result.length > DELIVERY_LIMIT) return null;
+  if (!Number.isSafeInteger(rev) || rev !== input.rev) return null;
+
+  // 读完再确认一次：快照或版本已变就不进入弹框。
+  const fresh = deliveryTask(input.projectId, input.taskId, input.rev);
+  if (!fresh) return null;
+  if (!win || win.isDestroyed()) return null;
+
+  // 默认按钮是取消；不确认就什么都不传。任务名与来源都写进弹框，不自动 approvals。
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question',
+    title: '把交付摘要带回工作台？',
+    message: `将「${fresh.title}」的交付摘要返回 Neral 工作台？`,
+    detail: `项目：${agentsContext.name}\n任务版本：${input.rev}\n来源：本机已批准的交付，只在本机读取；确认后才会进入工作台对话，不会上传。`,
+    buttons: ['返回给工作台', '取消'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response !== 0) return null;
+
+  // 弹框期间可能换项目、退登录或任务升版：任一变化都作废，不返回旧摘要。
+  if (!deliveryTask(input.projectId, input.taskId, input.rev)) return null;
+  if (!win || win.isDestroyed()) return null;
+  if (routeProjectId(win.webContents.mainFrame?.url || '') !== input.projectId) return null;
+  if (!localAgents || typeof localAgents.readDelivery !== 'function') return null;
+  return { id, result, rev };
 });
 
 async function openWorkbench() {

@@ -13,6 +13,13 @@ if (process.isMainFrame && ['http:', 'https:'].includes(location.protocol)) {
     openAgents: async (context) => navigator.userActivation.isActive && ipcRenderer.invoke('neral:open-agents', snapshot(context)),
     // 数据更新时同步；null 表示退项目、退出登录或导航离开。
     setAgentsContext: async (context) => ipcRenderer.invoke('neral:agents-context', snapshot(context)),
+    // 只读本机已批准的同版本交付摘要；主进程校验与弹框同意后才回传，否则 null。
+    readDelivery: async (projectId, taskId, rev) => (
+      typeof projectId === 'string' && typeof taskId === 'string' &&
+      Number.isSafeInteger(rev) && rev >= 0
+        ? ipcRenderer.invoke('neral:read-delivery', { projectId, taskId, rev })
+        : null
+    ),
   });
 }
 

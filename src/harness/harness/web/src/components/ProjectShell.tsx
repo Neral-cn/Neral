@@ -30,11 +30,16 @@ export const useTech = () => useContext(TechContext);
 interface AgentTaskSnapshot { id: string; title: string; rev: number; state: Task['state']; acceptance: string }
 interface AgentProjectSnapshot { id: string; name: string; tasks: AgentTaskSnapshot[] }
 
+// 交付摘要：只含本机已批准的最新版本摘要，由主进程确认后回传。
+interface AgentDelivery { id: string; result: string; rev: number }
+
 declare global {
   interface Window {
     neralDesktop?: {
       openAgents: (context?: AgentProjectSnapshot | null) => Promise<boolean>;
       setAgentsContext?: (context: AgentProjectSnapshot | null) => Promise<boolean>;
+      // 读本机已批准的同版本交付摘要；主进程会弹原生确认框，取消或失配时为 null。
+      readDelivery?: (projectId: string, taskId: string, rev: number) => Promise<AgentDelivery | null>;
     };
   }
 }
