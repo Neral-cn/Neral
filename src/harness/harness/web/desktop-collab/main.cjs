@@ -110,13 +110,40 @@ function contextForWindow() {
   return id && agentsContext && agentsContext.id === id ? agentsContext : null;
 }
 
+// 把快照推给智能体窗口。窗口实现尚未支持 setContext 时只保留本地状态，不影响打开。
+function forwardAgentsContext(context) {
+  if (!localAgents || typeof localAgents.setContext !== 'function') return false;
+  try {
+    const pending = localAgents.setContext(context);
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(error => console.error('[agents]', error && error.message));
+    }
+    return true;
+  } catch (error) {
+    console.error('[agents]', error && error.message);
+    return false;
+  }
+}
+
+// 唯一改动 agentsContext 的入口：先换快照，再同时告诉智能体窗口。
+function applyAgentsContext(context) {
+  agentsContext = context;
+  return forwardAgentsContext(context);
+}
+
+// 导航、关窗、渲染进程消失：必须把「没有项目」也推给智能体窗口。
+// 只清主进程变量会让已退出的会话继续看到上一个项目的任务。
+function clearAgentsContext() {
+  return applyAgentsContext(null);
+}
+
 function openAgents(context) {
   if (silent || stopping) return false;
   localAgents ??= require('./agents/window.cjs').createWorkbench(path.join(dataDir,'agents'), iconPath());
   const next = context === undefined ? contextForWindow() : context;
   localAgents.show(next);
-  // 窗口实现可能尚未支持 setContext；缺失时只做展示，不影响打开。
-  if (typeof localAgents.setContext === 'function') localAgents.setContext(next);
+  // 快捷键/启动参数路径没有经过 IPC，这里补一次转发；同值重复调用是幂等的。
+  forwardAgentsContext(next);
   return true;
 }
 
@@ -346,7 +373,7 @@ ipcMain.handle('neral:open-agents', (event, context) => {
   const checked = validateContext(context === undefined ? null : context);
   if (!checked.ok) return false;
   if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
-  agentsContext = checked.value;
+  applyAgentsContext(checked.value);
   return openAgents(checked.value);
 });
 
@@ -360,8 +387,7 @@ ipcMain.handle('neral:agents-context', (event, context) => {
   const checked = validateContext(context);
   if (!checked.ok) return false;
   if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
-  agentsContext = checked.value;
-  if (localAgents && typeof localAgents.setContext === 'function') localAgents.setContext(checked.value);
+  applyAgentsContext(checked.value);
   return true;
 });
 
@@ -398,8 +424,10 @@ async function openWorkbench() {
   });
   Menu.setApplicationMenu(null);
   installAgentsShortcut(win);
-  // 整页导航后旧快照不再对应当前路由，等渲染层重新上报；快捷键读不到匹配项目时按无项目打开。
-  win.webContents.on('did-navigate', () => { agentsContext = null; });
+  // 整页刷新或换地址：旧快照不再对应当前路由，要同步告诉智能体窗口，不能只清本地变量。
+  win.webContents.on('did-navigate', () => { clearAgentsContext(); });
+  // 主页面渲染进程挂掉时渲染层不会再上报，同样按「没有项目」处理。
+  win.webContents.on('render-process-gone', () => { clearAgentsContext(); });
   installWindowSecurity(win.webContents, targetOrigin);
   win.once('ready-to-show', () => {
     if (!silent) win.show();
@@ -419,7 +447,7 @@ async function openWorkbench() {
   });
   win.on('closed', () => {
     win = null;
-    agentsContext = null;
+    clearAgentsContext();
     if (!silent && !stopping) app.quit();
   });
   try {

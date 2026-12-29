@@ -1,6 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { MAX_TASKS, TASK_STATES, validateContext, routeProjectId } = require('./project-context.cjs');
 
@@ -129,4 +131,36 @@ test('路由项目 id 只认 #/p/<id>，拒绝其他页签与坏编码', () => {
   assert.equal(routeProjectId(''), null);
   assert.equal(routeProjectId(null), null);
   assert.equal(routeProjectId('#/p/%E0%A4%A'), null);
+});
+
+// 主进程回归：页面刷新/导航、关窗、渲染进程消失都必须同时通知智能体窗口，
+// 不能只清 agentsContext，否则已退出的会话仍能看到上一个项目的任务。
+test('main.cjs 只有一个写快照的入口，清空时必须转给智能体窗口', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+
+  // 唯一的写入口：applyAgentsContext 里的 agentsContext = context;
+  const writers = source.match(/^[ \t]*agentsContext = [^;]+;[ \t]*\r?$/gm) || [];
+  assert.equal(writers.length, 1, '快照只允许有一处赋值');
+  assert.match(writers[0], /agentsContext = context;/);
+
+  const applyBody = /function applyAgentsContext\(context\) \{[\s\S]*?\r?\n\}/.exec(source)?.[0] ?? '';
+  assert.ok(applyBody.includes('agentsContext = context;'), '赋值必须在 applyAgentsContext 内');
+  assert.ok(applyBody.includes('forwardAgentsContext(context)'), '写入后必须同步给智能体窗口');
+
+  const clearBody = /function clearAgentsContext\(\) \{[\s\S]*?\r?\n\}/.exec(source)?.[0] ?? '';
+  assert.ok(clearBody.includes('applyAgentsContext(null)'), '清空必须经过 applyAgentsContext(null)');
+
+  assert.equal((source.match(/localAgents\.setContext\(/g) || []).length, 1,
+    'setContext 只允许出现在 forwardAgentsContext 里');
+  const forwardBody = /function forwardAgentsContext\(context\) \{[\s\S]*?\r?\n\}/.exec(source)?.[0] ?? '';
+  assert.ok(forwardBody.includes('localAgents.setContext(context)'), '转发集中在 forwardAgentsContext');
+
+  for (const hook of ['did-navigate', 'render-process-gone']) {
+    assert.ok(source.includes(`on('${hook}', () => { clearAgentsContext(); })`), hook + ' 必须清空并转发');
+  }
+  const closed = source.slice(source.indexOf("win.on('closed'"));
+  assert.ok(closed.slice(0, 200).includes('clearAgentsContext()'), '关闭窗口时必须清空并转发');
+
+  assert.equal((source.match(/applyAgentsContext\(checked\.value\)/g) || []).length, 2,
+    '两个 IPC 入口都通过 applyAgentsContext 更新');
 });
