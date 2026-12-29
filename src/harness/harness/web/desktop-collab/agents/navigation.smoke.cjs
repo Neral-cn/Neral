@@ -53,6 +53,11 @@ async function test(win) {
     assert.ok(other[0].webContents.getURL().endsWith('/agents/index.html'));
     return other[0].id;
   }
+  const {createLedger} = require(archive ? path.resolve(archive,'agents/ledger.cjs') : './ledger.cjs');
+  const jobId = require('node:crypto').randomUUID();
+  await createLedger(path.join(root,'agents')).transact(db=>{
+    db.jobs.push({id:jobId,projectId:id,taskId:'sample',rev:2,status:'approved',result:'完成检查'});
+  });
   const first=await nav();
   fs.writeFileSync(path.join(root,'sidebar.png'),(await wc.capturePage()).toPNG());
   await js('document.querySelector(".wb-nav a[href$=\\\"/plan\\\"]").click()');
@@ -60,6 +65,23 @@ async function test(win) {
   assert.ok(wc.getURL().endsWith('/plan'));
   assert.equal(await nav(),first);
   assert.equal(await js('typeof window.neralAgents'),'undefined');
+  const team = BrowserWindow.fromId(first).webContents;
+  const view = () => team.executeJavaScript("window.neralAgents.team({op:'list'})");
+  assert.equal((await view()).project?.id,id);
+  const context = {id,name:'QA',tasks:[{id:'sample',title:'测试',rev:2,state:'running',acceptance:'通过'}]};
+  assert.ok(await js('window.neralDesktop.setAgentsContext('+JSON.stringify(context)+')'));
+  const read = rev => js('window.neralDesktop.readDelivery('+JSON.stringify(id)+',"sample",'+rev+')',true);
+  let prompts = 0;
+  dialog.showMessageBox = async () => ({response:++prompts===1?1:0});
+  assert.equal(await read(1),null);
+  assert.equal(prompts,0);
+  assert.equal(await read(2),null);
+  assert.equal((await read(2))?.result,'完成检查');
+  assert.equal(prompts,2);
+  await js('window.neralDesktop.setAgentsContext(null)');
+  assert.equal((await view()).project,null);
+  assert.equal(await read(2),null);
+  console.log('PASS project context, stale rejection, consent, report read and clear');
   console.log('PASS project navigation and reuse');
 }
 app.once('browser-window-created',(_,win)=>win.webContents.once('did-finish-load',()=>{
