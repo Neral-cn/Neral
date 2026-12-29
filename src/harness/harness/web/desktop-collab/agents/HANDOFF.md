@@ -60,3 +60,21 @@
 - `web/src/pages/Plan.tsx`：PATCH 计划 140；版本冲突提示 235。
 - `web/src/api/types.ts`：`Submission` 205-216、`FileVersion` 230-245、`TaskState` 6。
 - `src/mcp/app/backend/src/api/host-access.mjs`：operator_bindings / agent_scopes（与项目审核角色分离）。
+
+## 7. 项目审核桥接（P1 追加，2026-12-29）
+
+协议：`window.neralDesktop.readDelivery(projectId: string, taskId: string, rev: number): Promise<null | { id: string; result: string; rev: number }>`
+语义：只读返回“已在本机批准、且任务版本一致”的最新交付摘要；没有则 null。
+
+实现（仅 `web/src/pages/TaskDetail.tsx`）：
+- 在 SubmitDialog 内用**局部结构类型**访问 `window.neralDesktop.readDelivery`，不声明全局 Window 类型；`ProjectShell.tsx` 的可选方法与 preload 由 Pi 负责。
+- 仅当 `leaseIsLive(lease)` 且 `readDelivery` 可用时显示「读取本地交付」按钮；读取结果先进入预览（id / rev / result），不写库。
+- 预览后必须再点「上传为报告文件」才调用现有 `uploadFile(projectId, file, 'report')` 生成不可变版本并自动勾选；上传复用原提交/审核流程，**绝不自动提交**。
+- 摘要填充：上传成功后仅当交付说明为空时填入 result（截 1000 字）；已有内容一律不覆盖。
+- 版本防护：`useEffect` 依赖 `task.id/task.task_rev`，任务版本变化立即清空预览；导入前再次校验 `delivery.rev === task.task_rev`；上传仍受 lease 与既有 `STALE_REV` 校验。
+- 失败/边界：读取 null 时提示“需本机已批准且版本一致”；上传失败保留预览可重试；成功后清空预览避免重复导入。
+
+验证：
+- 使用主仓 `typescript` 对 worktree 执行 `tsc -p tsconfig.json --noEmit`，退出码 0（临时 junction `node_modules` 已删除，主仓依赖未改）。
+- 未构建、未打包、未推送；本桥接只读写本地交付摘要与项目文件上传，审核仍走 `POST .../reviews`。
+- 缺口：真实 `readDelivery` 的实现与 preload 暴露不在本 worktree 的授权范围，需 Pi 接入；未接入时按钮不显示，无降级路径。
