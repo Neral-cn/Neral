@@ -230,14 +230,28 @@ function copyPetAssets() {
   const source = path.join(web, 'desktop-pet');
   const out = path.join(collab, 'agents', 'pet');
   if (!fs.existsSync(path.join(source, 'index.html'))) fail('缺少 web/desktop-pet，无法复用餐宠素材');
+  // 只复制渲染实际用到的文件，禁止把 build_frames.py / turnaround.png / visual-spec.md 等生成物带进包。
+  const files = [
+    ['index.html', 'index.html'],
+    ['bundle.js', 'bundle.js'],
+    ['preload.cjs', 'preload.cjs'],
+    ['drag.cjs', 'drag.cjs'],
+    ['renderer/ui.css', 'renderer/ui.css'],
+    ['assets/neral-icon-ink.svg', 'assets/neral-icon-ink.svg'],
+    ['assets/paper.png', 'assets/paper.png'],
+    ['assets/SourceHanSerifSC-ExtraLight.otf', 'assets/SourceHanSerifSC-ExtraLight.otf'],
+    ['assets/SourceHanSerif-LICENSE.txt', 'assets/SourceHanSerif-LICENSE.txt'],
+    ['assets/pet/atlas.png', 'assets/pet/atlas.png'],
+  ];
   fs.rmSync(out, { recursive: true, force: true });
-  fs.mkdirSync(path.join(out, 'renderer'), { recursive: true });
-  for (const name of ['index.html', 'bundle.js', 'preload.cjs', 'drag.cjs']) {
-    fs.copyFileSync(path.join(source, name), path.join(out, name));
+  for (const [from, to] of files) {
+    const sourceFile = path.join(source, from);
+    if (!fs.existsSync(sourceFile)) fail('缺少桌宠渲染文件: ' + from);
+    const target = path.join(out, to);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(sourceFile, target);
   }
-  fs.copyFileSync(path.join(source, 'renderer', 'ui.css'), path.join(out, 'renderer', 'ui.css'));
-  fs.cpSync(path.join(source, 'assets'), path.join(out, 'assets'), { recursive: true });
-  console.log('[collab] pet assets 从 web/desktop-pet 复制到 agents/pet');
+  console.log('[collab] pet assets 白名单复制 ' + files.length + ' 个文件到 agents/pet');
 }
 
 async function buildAgents() {
