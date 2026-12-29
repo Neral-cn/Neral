@@ -233,8 +233,19 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
   if (typeof confirm !== 'function') throw new TypeError('confirm required');
   if (!Number.isInteger(maxSteps) || maxSteps < 1) throw new TypeError('maxSteps must be a positive integer');
 
-  // provider 优先；其次 config（pilot.json）；最后环境变量。
-  const model = provider === undefined ? (config ? createProvider(config) : envProvider()) : provider;
+  // provider 优先；其次 config（对象，或每次任务时调用的函数，用来实时复用主界面配置）；
+  // 最后环境变量。函数每次运行都重新读，主界面改了 API 不需要重启。
+  function resolveModel() {
+    if (provider !== undefined) return provider;
+    try {
+      const raw = typeof config === 'function' ? config() : config;
+      // 有显式配置就以它为准：不完整就视为未配置，不回退环境变量。
+      if (raw) return createProvider(raw);
+    } catch {
+      // 读不到配置按未配置处理，不伪造。
+    }
+    return envProvider();
+  }
   const steps = Math.min(maxSteps, 24);
 
   let running = false;
@@ -274,6 +285,7 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
       return { ok: false, error: '请说一句要做的事' };
     }
     if (instruction.length > 500) return { ok: false, error: '指令不超过 500 字' };
+    const model = resolveModel();
     if (!model || typeof model.complete !== 'function') {
       return { ok: false, error: NOT_CONFIGURED };
     }
@@ -430,6 +442,7 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
     }
 
     if (req.op === 'status') {
+      const model = resolveModel();
       return {
         ok: true,
         state: running ? 'running' : 'idle',

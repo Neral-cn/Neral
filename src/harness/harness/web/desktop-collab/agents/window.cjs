@@ -18,6 +18,7 @@ const companionModule = (() => { try { return require('./companion.cjs'); } catc
 const pilotModule = (() => { try { return require('./pilot.cjs'); } catch { return null; } })();
 const hotkeyModule = (() => { try { return require('./hotkey.cjs'); } catch { return null; } })();
 const overlayModule = (() => { try { return require('./overlay.cjs'); } catch { return null; } })();
+const serverModule = (() => { try { return require('../server.cjs'); } catch { return null; } })();
 
 function createWorkbench(root, icon) {
   const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
@@ -164,10 +165,31 @@ function createWorkbench(root, icon) {
     return answer.response === 1;
   }
   try {
-    // 模型 API：优先读数据目录下的 pilot.json（{baseUrl, apiKey, model}），否则由 pilot 读环境变量。
-    let config = null;
-    try { config = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8')); } catch { config = null; }
-    pilot = pilotModule?.createPilot ? pilotModule.createPilot({ dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config }) : null;
+    // 模型 API：pilot.json 作为显式覆盖；否则实时复用主界面「AI 连接」里保存的配置；
+    // 都没有时由 pilot 读环境变量。config 是函数，任务开始时才读取，改了配置不用重启。
+    const dataDir = path.dirname(root);
+    function readPilotJson() {
+      try {
+        const parsed = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8'));
+        if (parsed && parsed.baseUrl && parsed.apiKey && parsed.model) return parsed;
+      } catch { /* 没有或用的是主界面配置 */ }
+      return null;
+    }
+    function readAppAiConfig() {
+      try {
+        if (!serverModule || typeof serverModule.readHostAiConfig !== 'function') return null;
+        const row = serverModule.readHostAiConfig({ dataDir, dbFile: path.join(dataDir, 'db.sqlite') });
+        if (!row || !row.baseUrl || !row.model || !row.key) return null;
+        let baseUrl = String(row.baseUrl);
+        // Gemini 的 OpenAI 兼容入口挂在 /v1beta/openai，主界面存的是站点根地址。
+        if (row.provider === 'gemini' && !/\/openai\/?$/.test(baseUrl)) {
+          baseUrl = baseUrl.replace(/\/+$/, '') + '/v1beta/openai';
+        }
+        return { baseUrl, apiKey: row.key, model: row.model };
+      } catch { return null; }
+    }
+    function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
+    pilot = pilotModule?.createPilot ? pilotModule.createPilot({ dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config: pilotConfig }) : null;
   } catch {
     pilot = null;
   }

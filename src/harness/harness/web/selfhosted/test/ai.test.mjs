@@ -10,7 +10,7 @@ import test from 'node:test';
 import { tokenCounts } from '../usage.mjs';
 import { bootstrapAdmin } from '../admin.mjs';
 import { loadConfig } from '../config.mjs';
-import { createSelfHostedServer } from '../server.mjs';
+import { createSelfHostedServer, readHostAiConfig } from '../server.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', '..', 'dist');
@@ -227,6 +227,21 @@ test('自托管每用户模型接入', async (t) => {
     const bad = await admin.post('/api/v1/ai/models', { provider: 'openai', baseUrl: providerUrl, key: 'sk-bad' }, { key: 'ai-models-bad' });
     assert.equal(bad.status, 502);
     assert.equal(bad.body.code, 'UPSTREAM_UNAVAILABLE');
+  });
+
+  await t.test('本机智能操作复用主界面配置：优先主机管理员，解密后交给本机进程', async () => {
+    const row = readHostAiConfig(app.config);
+    assert.equal(row.key, ADMIN_KEY);
+    assert.equal(row.baseUrl, providerUrl);
+    assert.equal(row.model, 'fake-model-a');
+
+    // 管理员没配模型时回退到最近更新的账号，避免主界面有配置却显示未配置。
+    app.store.db.run('DELETE FROM ai_configs WHERE user_id=?', [adminId]);
+    const fallback = readHostAiConfig(app.config);
+    assert.equal(fallback.key, MEMBER_KEY);
+    await admin.put('/api/v1/ai/config', {
+      provider: 'openai', baseUrl: providerUrl, model: 'fake-model-a', key: ADMIN_KEY, label: '管理员模型',
+    }, { key: 'ai-config-restore', expect: 200 });
   });
 
   await t.test('管理员聊天：文档入项目文件，任务动作生效', async () => {

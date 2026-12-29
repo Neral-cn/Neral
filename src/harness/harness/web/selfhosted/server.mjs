@@ -211,6 +211,27 @@ function applyTaskFields(store, project, task, fields, hasTask) {
   return changed;
 }
 
+// 读取主界面「AI 连接」里保存的模型配置（已解密），供本机智能操作进程复用。
+// 只在同机进程内调用，不经过 HTTP；优先主机管理员，管理员没配时取最近更新的账号。
+export function readHostAiConfig(config = loadConfig()) {
+  const dbFile = config.dbFile || path.join(config.dataDir, 'db.sqlite');
+  if (!fs.existsSync(dbFile)) return null;
+  const db = new Database(dbFile);
+  try {
+    let userId = null;
+    try { userId = getMeta(db, 'host_admin_id'); } catch { userId = null; }
+    const store = createAiConfigStore(db, config);
+    let row = userId ? store.get(userId) : null;
+    if (!row) {
+      const latest = db.get('SELECT user_id FROM ai_configs ORDER BY updated_at DESC LIMIT 1');
+      row = latest ? store.get(latest.user_id) : null;
+    }
+    return row;
+  } finally {
+    db.close();
+  }
+}
+
 export function createSelfHostedServer(config = loadConfig()) {
   fs.mkdirSync(config.dataDir, { recursive: true });
   fs.mkdirSync(config.filesDir, { recursive: true });

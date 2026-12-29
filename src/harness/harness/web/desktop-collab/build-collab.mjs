@@ -139,6 +139,7 @@ async function buildServer() {
     "export { createSelfHostedServer } from '../selfhosted/server.mjs';",
     "export { loadConfig } from '../selfhosted/config.mjs';",
     "export { bootstrapAdmin } from '../selfhosted/admin.mjs';",
+    "export { readHostAiConfig } from '../selfhosted/server.mjs';",
     '',
   ].join('\n');
   fs.writeFileSync(ENTRY, entrySource, 'utf8');

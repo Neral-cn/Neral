@@ -326,6 +326,47 @@ test('参数校验与释放', async () => {
   assert.equal(after.ok, false);
 });
 
+test('config 可以是函数：每次查询都重新读取，配置变化立即生效', async () => {
+  const saved = { ...process.env };
+  delete process.env.NERAL_PILOT_BASE_URL;
+  delete process.env.NERAL_PILOT_API_KEY;
+  delete process.env.NERAL_PILOT_MODEL;
+  try {
+    let current = { baseUrl: 'http://x/v1', apiKey: 'k', model: 'm' };
+    const pilot = createPilot({ dir: DIR, confirm: async () => true, config: () => current });
+    const before = await pilot.handle({ op: 'status' });
+    assert.equal(before.configured, true);
+    current = null;
+    const after = await pilot.handle({ op: 'status' });
+    assert.equal(after.configured, false, '主界面删除配置后应变为未配置');
+    current = { baseUrl: 'http://y/v1', model: 'm' };
+    const partial = await pilot.handle({ op: 'status' });
+    assert.equal(partial.configured, false, '缺密钥时未配置');
+    pilot.dispose();
+  } finally {
+    for (const key of ['NERAL_PILOT_BASE_URL', 'NERAL_PILOT_API_KEY', 'NERAL_PILOT_MODEL']) {
+      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    }
+  }
+});
+
+test('config 函数抛错时按未配置处理，不伪造供应商', async () => {
+  const saved = { ...process.env };
+  delete process.env.NERAL_PILOT_BASE_URL;
+  delete process.env.NERAL_PILOT_API_KEY;
+  delete process.env.NERAL_PILOT_MODEL;
+  try {
+    const pilot = createPilot({ dir: DIR, confirm: async () => true, config: () => { throw new Error('db 坏了'); } });
+    const status = await pilot.handle({ op: 'status' });
+    assert.equal(status.configured, false);
+    pilot.dispose();
+  } finally {
+    for (const key of ['NERAL_PILOT_BASE_URL', 'NERAL_PILOT_API_KEY', 'NERAL_PILOT_MODEL']) {
+      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    }
+  }
+});
+
 test('envProvider 缺任一变量即视为未配置', () => {
   assert.equal(envProvider({}), null);
   assert.equal(envProvider({ NERAL_PILOT_BASE_URL: 'http://x' }), null);
