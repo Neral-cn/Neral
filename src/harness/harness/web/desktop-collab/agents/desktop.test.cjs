@@ -422,3 +422,119 @@ test('中文多步在补充口径下仍按序执行', async () => {
   assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 4);
   desktop.dispose();
 });
+
+// ---- 并发闸门与 stop 缝隙 ----
+
+test('并发写入被拒绝，同一时刻只允许一个执行流程', async () => {
+  const runtime = fakeRuntime();
+  const gate = {};
+  gate.promise = new Promise((resolve) => { gate.release = resolve; });
+  const desktop = createDesktop({
+    dir: DIR,
+    // 系统确认挂起，留出第二个 apply 进入的窗口。
+    confirm: async () => { await gate.promise; return true; },
+    active: () => true,
+    emit: () => {},
+    invoke: runtime.invoke,
+  });
+
+  const first = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const running = desktop.handle({ op: 'apply', ticket: first.ticket });
+  await new Promise((resolve) => setTimeout(resolve, 10)); // 让第一个进入 confirm
+
+  const second = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(second.ok, true);
+  const blocked = await desktop.handle({ op: 'apply', ticket: second.ticket });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /已有执行/);
+
+  gate.release();
+  const done = await running;
+  assert.equal(done.ok, true);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 1);
+  desktop.dispose();
+});
+
+test('inspect 之后被 stop，不得发生任何写入', async () => {
+  const runtime = fakeRuntime();
+  let desktop;
+  let inspectCount = 0;
+  let stopped = false;
+  // preview 先 inspect 一次；apply 里 verifyControl 的 inspect 是第二次。
+  const invoke = async (payload) => {
+    if (payload.op === 'inspect') {
+      inspectCount += 1;
+      if (inspectCount === 2 && !stopped) {
+        stopped = true;
+        await desktop.handle({ op: 'stop' });
+      }
+    }
+    return runtime.invoke(payload);
+  };
+  desktop = createDesktop({
+    dir: DIR,
+    confirm: async () => true,
+    active: () => true,
+    emit: () => {},
+    invoke,
+  });
+
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /已停止/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0, 'stop 后不得写入');
+  desktop.dispose();
+});
+
+test('系统确认返回前被 stop，不得发生任何写入', async () => {
+  const runtime = fakeRuntime();
+  let desktop;
+  desktop = createDesktop({
+    dir: DIR,
+    confirm: async () => {
+      await desktop.handle({ op: 'stop' });
+      return true; // 即使确认放行，stop 也必须赢
+    },
+    active: () => true,
+    emit: () => {},
+    invoke: runtime.invoke,
+  });
+
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /失效|停止/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('流程退出后写入闸门释放，可重新开始', async () => {
+  const runtime = fakeRuntime();
+  let desktop;
+  let firstCall = true;
+  desktop = createDesktop({
+    dir: DIR,
+    confirm: async () => {
+      if (firstCall) {
+        firstCall = false;
+        await desktop.handle({ op: 'stop' });
+      }
+      return true;
+    },
+    active: () => true,
+    emit: () => {},
+    invoke: runtime.invoke,
+  });
+
+  const a = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  const blockedRun = await desktop.handle({ op: 'apply', ticket: a.ticket });
+  assert.equal(blockedRun.ok, false);
+
+  // 闸门应随上一次流程退出而释放。
+  const b = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(b.ok, true);
+  const out = await desktop.handle({ op: 'apply', ticket: b.ticket });
+  assert.equal(out.ok, true);
+  desktop.dispose();
+});

@@ -107,6 +107,7 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   let running = null; // 正在执行的子进程，供 stop 终止
   let stopped = false;
   let generation = 0;
+  let writing = false; // 并发闸门：同一时刻只允许一个写入流程
 
   function state(name) {
     if (typeof emit === 'function') {
@@ -261,6 +262,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   }
 
   async function apply(req) {
+    // 并发闸门：第二个写入流程直接拒绝，不排队、不重试。
+    if (writing) return fail('已有执行在进行，请等待或先停止');
     const request = pending;
     if (!request || typeof req.ticket !== 'string' || req.ticket !== request.ticket) {
       return fail('请先预览再执行');
@@ -272,25 +275,33 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     if (now() >= request.expires) return fail('授权已过期，请重新预览');
     if (!alive(gen)) return fail('已取消，请重新预览');
 
-    state('wait');
-    let approved = false;
+    writing = true;
     try {
-      approved = await confirm({ summary: request.summary, title: request.title });
-    } catch {
-      approved = false;
-    }
-    if (!approved) return fail('已取消');
-    if (now() >= request.expires || !alive(gen)) return fail('授权已失效，请重新预览');
+      state('wait');
+      let approved = false;
+      try {
+        approved = await confirm({ summary: request.summary, title: request.title });
+      } catch {
+        approved = false;
+      }
+      if (!approved) return fail('已取消');
+      // 系统确认是异步的，回来第一件事就是重判，期间可能已 stop 或过期。
+      if (now() >= request.expires || !alive(gen)) return fail('授权已失效，请重新预览');
 
-    state('think');
-    const results = [];
-    try {
+      state('think');
+      const results = [];
       for (const step of request.steps) {
         if (!alive(gen)) return fail('已停止');
+
         // 每一动之前都重新确认目标与控件，任何一项变化就停下，
         // 绝不在已知发生变化的状态上继续执行。
         if (!await verifyTarget(request)) return fail('目标已变化，已停止');
+        // 复核调用本身是异步的，返回后必须再看一眼是否已被 stop。
+        if (!alive(gen)) return fail('已停止');
+
         if (!await verifyControl(request.id, step)) return fail('控件已变化，已停止');
+        // inspect 之后、写入之前再判一次：这一步是 stop 与写入之间唯一的缝。
+        if (!alive(gen)) return fail('已停止');
         if (now() >= request.expires) return fail('授权已过期，已停止');
 
         const payload = {
@@ -307,17 +318,18 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
           return fail(String(result.detail || '这一步未核实，已停止'));
         }
       }
+
+      if (!alive(gen)) return fail('已停止');
+      state('done');
+      return {
+        ok: true,
+        verified: true,
+        detail: `已完成 ${results.length} 步：${request.summary}`,
+      };
     } finally {
+      writing = false;
       running = null;
     }
-
-    if (!alive(gen)) return fail('已停止');
-    state('done');
-    return {
-      ok: true,
-      verified: true,
-      detail: `已完成 ${results.length} 步：${request.summary}`,
-    };
   }
 
   async function handle(req) {
