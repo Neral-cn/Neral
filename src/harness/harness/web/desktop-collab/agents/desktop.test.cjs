@@ -312,3 +312,113 @@ test('步数上限与常量一致', () => {
   assert.equal(MAX_STEPS, 8);
   assert.equal(TICKET_MS, 60_000);
 });
+
+// ---- 补充验收：每一步都要复核目标与控件身份 ----
+
+test('目标 app 变化时拒绝执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  assert.equal(preview.ok, true);
+  // 同一 id、同一标题，但换成了另一个程序。
+  runtime.state.targets = [{ id: 'win-1', title: '自制测试应用', app: 'other.exe' }];
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /目标已变化/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('目标标题变化时拒绝执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '点击保存' });
+  runtime.state.targets = [{ id: 'win-1', title: '另一个窗口', app: 'fixture.exe' }];
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /目标已变化/);
+  desktop.dispose();
+});
+
+test('控件名字变化时拒绝执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-save', action: 'invoke' });
+  runtime.state.controls = runtime.state.controls.map((item) =>
+    item.key === 'k-save' ? { ...item, name: '删除' } : item);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /控件已变化/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('控件角色变化时拒绝执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-save', action: 'invoke' });
+  runtime.state.controls = runtime.state.controls.map((item) =>
+    item.key === 'k-save' ? { ...item, role: 'menuitem' } : item);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /控件已变化/);
+  desktop.dispose();
+});
+
+test('控件不再支持该动作时拒绝执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-save', action: 'invoke' });
+  runtime.state.controls = runtime.state.controls.map((item) =>
+    item.key === 'k-save' ? { ...item, actions: ['toggle'] } : item);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /控件已变化/);
+  desktop.dispose();
+});
+
+test('控件被移除时拒绝执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-save', action: 'invoke' });
+  runtime.state.controls = runtime.state.controls.filter((item) => item.key !== 'k-save');
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /控件已变化/);
+  desktop.dispose();
+});
+
+test('多步执行中后一步控件变化则整批停止，不宣称成功', async () => {
+  const runtime = fakeRuntime({
+    apply: (payload, state) => {
+      // 第一步写入后，保存按钮改名。
+      state.controls = state.controls.map((item) =>
+        item.key === 'k-save' ? { ...item, name: '保存并关闭' } : item);
+      return { ok: true, verified: true, detail: 'ok' };
+    },
+  });
+  const { desktop } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '在姓名输入张三，然后点击保存' });
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false, '不得宣称成功');
+  assert.equal(out.verified, undefined);
+  assert.match(out.error, /控件已变化/);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 1, '第二步不得执行');
+  desktop.dispose();
+});
+
+test('中文多步在补充口径下仍按序执行', async () => {
+  const { desktop, runtime } = harness();
+  const preview = await desktop.handle({
+    op: 'preview',
+    id: 'win-1',
+    instruction: '在姓名输入王小明，然后勾选同意条款，接着向下滚动，最后点击保存',
+  });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.steps.length, 4);
+  assert.deepEqual(preview.steps.map((s) => s.action), ['setValue', 'toggle', 'scrollDown', 'invoke']);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, true);
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply').length, 4);
+  desktop.dispose();
+});

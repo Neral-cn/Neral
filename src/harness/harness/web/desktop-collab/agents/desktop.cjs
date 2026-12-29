@@ -137,11 +137,30 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     return result;
   }
 
-  // 目标必须仍存在且 id/title 一致，才允许据此执行。
-  async function sameTarget(id, title) {
+  // 目标必须仍存在，且 id/title/app 三项都与预览时一致。
+  // 只比 id 不够：同名窗口换掉、或同一 id 换了程序，都得拒绝。
+  async function verifyTarget(expect) {
     const list = await call({ op: 'list' });
     const targets = Array.isArray(list.targets) ? list.targets : [];
-    return targets.some((item) => item.id === id && (title == null || item.title === title));
+    const found = targets.find((item) => item.id === expect.id);
+    if (!found) return false;
+    if (found.title !== expect.title) return false;
+    if ((found.app ?? null) !== (expect.app ?? null)) return false;
+    return true;
+  }
+
+  // 控件必须仍存在，且 key/name/role 与预览时一致、动作仍被支持。
+  async function verifyControl(id, step) {
+    const inspected = await call({ op: 'inspect', id });
+    const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
+    const control = controls.find((item) => item.key === step.key);
+    if (!control) return false;
+    if (control.name !== step.name) return false;
+    if ((control.role ?? null) !== (step.role ?? null)) return false;
+    const actions = Array.isArray(control.actions) ? control.actions : [];
+    // 空动作表表示执行器未声明限制，按可用处理。
+    if (actions.length > 0 && !actions.includes(step.action)) return false;
+    return true;
   }
 
   function normalizeSteps(id, controls, req) {
@@ -156,7 +175,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
       if (!control) return fail('控件已变化，请重新查看窗口');
       const actions = Array.isArray(control.actions) ? control.actions : [];
       if (actions.length > 0 && !actions.includes(action)) return fail('该控件不支持这个动作');
-      const step = { action, key, name: control.name };
+      // role 记进内部步骤，用于执行前复核控件身份；不外露给前端。
+      const step = { action, key, name: control.name, role: control.role ?? null };
       if (action === 'setValue') {
         const value = String(text == null ? '' : text);
         if (!value.trim()) return fail('请输入要写入的内容');
@@ -176,7 +196,12 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
         ...(planned.ambiguous ? { ambiguous: planned.ambiguous } : {}),
       };
     }
-    return { ok: true, steps: planned.steps, summary: planned.summary };
+    // planner 只认 key/name，这里补上 role 以便逐步复核。
+    const steps = planned.steps.map((step) => {
+      const control = controls.find((item) => item.key === step.key);
+      return { ...step, role: control ? (control.role ?? null) : null };
+    });
+    return { ok: true, steps, summary: planned.summary };
   }
 
   function plannerSummary(steps) {
@@ -216,6 +241,7 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
       ticket,
       id,
       title: target.title,
+      app: target.app ?? null,
       steps: normalized.steps,
       summary: normalized.summary,
       expires: now() + TICKET_MS,
@@ -261,10 +287,10 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     try {
       for (const step of request.steps) {
         if (!alive(gen)) return fail('已停止');
-        // 每步复核目标，防止执行中途窗口被替换。
-        if (!await sameTarget(request.id, request.title)) {
-          return fail('目标已变化，已停止');
-        }
+        // 每一动之前都重新确认目标与控件，任何一项变化就停下，
+        // 绝不在已知发生变化的状态上继续执行。
+        if (!await verifyTarget(request)) return fail('目标已变化，已停止');
+        if (!await verifyControl(request.id, step)) return fail('控件已变化，已停止');
         if (now() >= request.expires) return fail('授权已过期，已停止');
 
         const payload = {
