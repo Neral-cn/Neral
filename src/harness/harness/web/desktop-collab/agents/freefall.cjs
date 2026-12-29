@@ -17,13 +17,25 @@ const CLIENT_NAME = 'neral-collab';
 const PROBE_TIMEOUT_MS = 800;
 const SCROLL_STEP_PX = 240;
 const LOAD_POLL_MS = 25;
-const LOAD_TIMEOUT_MS = 1500;
+const LOAD_TIMEOUT_MS = 2000;
+const FRAME_MS = 40;
+const SCROLL_ATTEMPTS = 8;
+// 真滚动至少要走这么多像素；首帧合成器可能只落实一小段，继续补几轮而不是立刻判成功。
+const SCROLL_MIN_PX = 24;
 // 只允许 dry-run：background/drive/guide 都不进入，本模块从不发送真实输入。
 const ALLOWED_MODES = Object.freeze(['dry-run']);
 
 const PAGE = '<!doctype html><meta charset="utf-8"><title>Freefall 滚动自检</title>'
-  + '<style>html,body{margin:0;background:#f7f3ee;color:#443644;font:13px/1.6 sans-serif}'
-  + '#pad{height:4000px;padding:12px}</style><div id="pad">Neral · Freefall 滚动自检窗口，测试结束会自动关闭。</div>';
+  + '<style>html,body{margin:0;height:auto;overflow-y:auto;background:#f7f3ee;color:#443644;'
+  + 'font:13px/1.6 sans-serif}#pad{height:4000px;padding:12px}</style>'
+  + '<div id="pad">Neral · Freefall 滚动自检窗口，测试结束会自动关闭。</div>';
+
+// 布局就绪判据：文档加载完成，且真的有可滚动高度。
+const READY_JS = 'document.readyState === "complete" && '
+  + 'document.documentElement.scrollHeight - document.documentElement.clientHeight > 100';
+// 等两个动画帧，确保合成器已经排出可滚动布局，否则滚轮事件会被丢掉。
+const FRAMES_JS = 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))';
+const SCROLL_JS = 'Math.round(window.scrollY) || 0';
 
 function result(available, running, detail) {
   return { available: Boolean(available), running: Boolean(running), detail: String(detail) };
@@ -56,6 +68,8 @@ function defaultProbePort(host, port, timeoutMs) {
   });
 }
 
+// 先隐藏创建、等页面排完版再 show()：带 show:true 直接加载时，Chromium 不进入
+// 可滚动状态，注入的滚轮事件会被丢弃（实测 0 → 0）。
 function defaultCreateWindow() {
   let electron = null;
   try {
@@ -68,14 +82,14 @@ function defaultCreateWindow() {
   const win = new BrowserWindow({
     width: 320,
     height: 200,
-    show: true,
+    show: false,
     frame: true,
     resizable: false,
     minimizable: false,
     maximizable: false,
     skipTaskbar: true,
     title: 'Freefall 滚动自检（自动关闭）',
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(PAGE)).catch(() => {});
   return win;
@@ -95,7 +109,17 @@ function createFreefall(options = {}) {
   const wait = options.sleep || sleep;
   const socketImpl = () => (Object.hasOwn(options, 'WebSocketImpl') ? options.WebSocketImpl : globalThis.WebSocket);
 
-  const state = { running: false, aborted: false, revoked: false, socket: null, window: null, lastAvailable: false };
+  const state = {
+    // pending 是当前这轮自检的 promise；stop() 会等它彻底结束，避免两轮并发。
+    pending: null,
+    // 只有本轮握手真的成功过才为 true；运行中未握手完成时不能报 available:true。
+    verified: false,
+    aborted: false,
+    revoked: false,
+    epoch: 0,
+    socket: null,
+    window: null,
+  };
 
   function installRoot() {
     const candidates = [
@@ -120,11 +144,30 @@ function createFreefall(options = {}) {
     return parts.join('');
   }
 
-  async function status() {
-    if (state.running) {
-      state.lastAvailable = true;
-      return result(true, true, '自检进行中：只在专用测试窗口内滚动，可随时 stop()。');
+  function closeSocket() {
+    const socket = state.socket;
+    state.socket = null;
+    if (socket) {
+      try { socket.close(); } catch { /* 已断开 */ }
     }
+  }
+
+  function destroyWindow(win) {
+    if (!win) return;
+    if (state.window === win) state.window = null;
+    try {
+      if (!win.isDestroyed?.()) win.destroy();
+    } catch { /* 已销毁 */ }
+  }
+
+  async function status() {
+    if (state.pending) {
+      return result(state.verified, true,
+        state.verified
+          ? '自检进行中：dry-run 握手已成功，正在专用测试窗口内滚动，可随时 stop()。'
+          : '自检进行中：尚未完成 dry-run 握手，控制通道是否可用仍未知，可随时 stop()。');
+    }
+    state.verified = false;
     if (!socketImpl()) {
       return result(false, false, '当前运行时不支持 WebSocket，无法连接 Freefall 控制通道（需要 Node 22+ 或 Electron 主进程）。' + installText());
     }
@@ -216,40 +259,39 @@ function createFreefall(options = {}) {
 
   async function readScrollY(win) {
     try {
-      const value = await win.webContents.executeJavaScript('Math.round(window.scrollY) || 0');
+      const value = await win.webContents.executeJavaScript(SCROLL_JS);
       return Number.isFinite(value) ? value : 0;
     } catch {
       return 0;
     }
   }
 
+  // 等真实布局：文档完成 + 确实可滚动 + 两个动画帧。
   async function waitLoaded(win) {
     const deadline = Date.now() + LOAD_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (state.aborted || win.isDestroyed?.()) return false;
       try {
-        if (await win.webContents.executeJavaScript('document.readyState') === 'complete') return true;
+        if (await win.webContents.executeJavaScript(READY_JS)) {
+          await win.webContents.executeJavaScript(FRAMES_JS);
+          return true;
+        }
       } catch { /* 页面还没准备好 */ }
       await wait(LOAD_POLL_MS);
     }
     return false;
   }
 
-  // 唯一的注入点：只对传入的专用窗口发一条滚轮事件。失焦撤销后一律拒绝，不换窗口重试。
+  // 唯一的注入点：只对传入的专用窗口发一条移动与一条滚轮，失焦撤销后一律拒绝。
   function injectWheel(win) {
     if (state.aborted) throw new Error('已停止');
     if (state.revoked) throw new Error('窗口失焦，注入权限已撤销');
-    win.webContents.sendInputEvent({
-      type: 'mouseWheel', x: 40, y: 40, deltaX: 0, deltaY: -SCROLL_STEP_PX, canScroll: true,
-    });
-  }
-
-  function destroyWindow(win) {
-    if (!win) return;
-    if (state.window === win) state.window = null;
-    try {
-      if (!win.isDestroyed?.()) win.destroy();
-    } catch { /* 已销毁 */ }
+    for (const event of [
+      { type: 'mouseMove', x: 60, y: 60 },
+      { type: 'mouseWheel', x: 60, y: 60, deltaX: 0, deltaY: -SCROLL_STEP_PX, canScroll: true },
+    ]) {
+      win.webContents.sendInputEvent(event);
+    }
   }
 
   async function windowScrollCheck() {
@@ -266,21 +308,37 @@ function createFreefall(options = {}) {
     const onBlur = () => { state.revoked = true; };
     try {
       win.on('blur', onBlur);
-      if (!await waitLoaded(win)) return { ok: false, detail: '专用窗口页面未在限时内就绪' };
+      if (!await waitLoaded(win)) return { ok: false, detail: '专用窗口页面未在限时内进入可滚动状态' };
       if (state.aborted) return { ok: false, detail: 'stop() 已中止自检' };
+      // 隐藏创建 → 排完版再显示并获得焦点，滚轮才会被合成器接受。
+      win.show();
       win.focus();
-      const before = await readScrollY(win);
-      if (state.revoked) return { ok: false, detail: '聚焦后窗口失焦，注入权限已撤销' };
-      injectWheel(win);
-      await wait(LOAD_POLL_MS);
-      const after = await readScrollY(win);
-      if (state.revoked) return { ok: false, detail: '滚动过程中窗口失焦，已撤销并停止' };
-      if (!(after > before)) {
-        return { ok: false, detail: `专用窗口未滚动（${before} → ${after}）；不在真实桌面重试` };
+      win.webContents.focus?.();
+      await wait(FRAME_MS);
+      if (state.revoked) return { ok: false, detail: '显示后窗口失焦，注入权限已撤销' };
+
+      const start = await readScrollY(win);
+      let after = start;
+      for (let attempt = 0; attempt < SCROLL_ATTEMPTS; attempt += 1) {
+        if (state.aborted) return { ok: false, detail: 'stop() 已中止自检' };
+        if (state.revoked) return { ok: false, detail: '滚动过程中窗口失焦，已撤销并停止' };
+        try {
+          injectWheel(win);
+        } catch (error) {
+          return { ok: false, detail: errorText(error) };
+        }
+        await wait(FRAME_MS + attempt * 10);
+        after = await readScrollY(win);
+        if (after - start >= SCROLL_MIN_PX) break;
       }
+      if (state.revoked) return { ok: false, detail: '滚动过程中窗口失焦，已撤销并停止' };
+      if (after - start < SCROLL_MIN_PX) {
+        return { ok: false, detail: `专用窗口未滚动（${start} → ${after}，${SCROLL_ATTEMPTS} 次尝试）；不在真实桌面重试` };
+      }
+
       // 失焦撤权：先让窗口真的失焦，事件没到就用同一处理器模拟一次，确认后续注入被拒绝。
       try { win.blur(); } catch { /* 已不可用 */ }
-      await wait(LOAD_POLL_MS);
+      await wait(FRAME_MS);
       if (!state.revoked) {
         syntheticBlur = true;
         try { win.emit?.('blur'); } catch { /* 无事件接口 */ }
@@ -301,62 +359,67 @@ function createFreefall(options = {}) {
     }
   }
 
-  async function test() {
-    if (state.running) {
-      state.lastAvailable = true;
-      return result(true, true, '已有自检在进行，先 stop()。');
-    }
-    state.running = true;
+  async function runTest() {
+    const epoch = state.epoch;
     state.aborted = false;
     state.revoked = false;
+    state.verified = false;
     let protocol = { ok: false, detail: '未尝试' };
     let windowed = { ok: false, detail: '未执行' };
     try {
-      // 先探测端口：没有脑端时直接给出阻碍，不去新建一个必然失败的连接。
       let listening = false;
       try {
         listening = await probePort(HOST, PORT, timeoutMs);
       } catch {
         listening = false;
       }
-      if (state.aborted) return result(false, false, 'stop() 已中止自检：未做窗口内滚动。');
+      if (epoch !== state.epoch) return result(false, false, 'stop() 已中止自检：未做窗口内滚动。');
       protocol = listening
         ? await handshake()
         : { ok: false, detail: `${ENDPOINT} 未监听，本机没有运行的 Freefall 脑端` };
-      if (state.aborted) return result(false, false, 'stop() 已中止自检：未做窗口内滚动。');
+      if (epoch !== state.epoch) return result(false, false, 'stop() 已中止自检：未做窗口内滚动。');
+      // 握手成功才置 verified；窗口自检不收窄也不放宽这个判断。
+      state.verified = protocol.ok;
       windowed = await windowScrollCheck();
-      state.lastAvailable = protocol.ok;
       const parts = [`控制协议：${protocol.detail}`, `专用窗口：${windowed.detail}`];
       if (!protocol.ok) parts.push(blockedReason());
       const detail = parts.join('；');
       return result(protocol.ok, false, detail.endsWith('。') ? detail : detail + '。');
     } catch (error) {
-      state.lastAvailable = false;
       return result(false, false, '自检失败：' + errorText(error));
-    } finally {
-      state.running = false;
-      const socket = state.socket;
-      state.socket = null;
-      if (socket) {
-        try { socket.close(); } catch { /* 已断开 */ }
-      }
-      destroyWindow(state.window);
     }
+  }
+
+  // 同一时刻只允许一轮自检：旧的没结束就拒绝开始新的，避免两个窗口/两条通道并发。
+  function test() {
+    if (state.pending) {
+      return Promise.resolve(result(state.verified, true,
+        state.verified
+          ? '已有自检在进行（dry-run 握手已成功，正在专用窗口内滚动），先 await stop()。'
+          : '已有自检在进行（握手未完成），先 await stop()。'));
+    }
+    const run = runTest();
+    state.pending = run;
+    return run.finally(() => {
+      if (state.pending === run) state.pending = null;
+    });
   }
 
   async function stop() {
     state.aborted = true;
-    state.running = false;
+    state.epoch += 1;
     state.revoked = true;
-    const socket = state.socket;
-    state.socket = null;
-    if (socket) {
-      try { socket.close(); } catch { /* 已断开 */ }
-    }
+    closeSocket();
     const win = state.window;
     state.window = null;
-    if (win) destroyWindow(win);
-    return result(state.lastAvailable, false, '已停止：专用窗口已关闭、控制通道已断开，未触碰真实桌面。');
+    destroyWindow(win);
+    // 等这一轮真正收尾，返回后新 test() 才能开始，避免新旧两轮交叠。
+    const inflight = state.pending;
+    if (inflight) {
+      try { await inflight; } catch { /* 已按中止返回 */ }
+    }
+    state.verified = false;
+    return result(false, false, '已停止：专用窗口已关闭、控制通道已断开，未触碰真实桌面。');
   }
 
   return { status, test, stop };
