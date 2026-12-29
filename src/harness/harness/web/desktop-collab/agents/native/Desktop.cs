@@ -557,12 +557,13 @@ namespace Neral.Desktop
             return info.Actions.Count > 0 ? info : null;
         }
 
-        private static List<ControlInfo> Controls(AutomationElement root)
+        // 真正读一遍控件树：UIA/COM 出错时抛出，由 Controls 决定是否重试。
+        private static List<ControlInfo> ReadControls(AutomationElement root)
         {
             var list = new List<ControlInfo>();
-            AutomationElementCollection all;
-            try { all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition); }
-            catch { return list; }
+            // 不吞异常：跨进程 UIA 失败（RPC 延迟、provider 忙、ElementNotAvailable）
+            // 必须让调用方知道，不能伪装成“没有控件”。
+            AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
             int ordinal = 0;
             foreach (AutomationElement element in all)
             {
@@ -582,6 +583,28 @@ namespace Neral.Desktop
             return list;
         }
 
+        // null 表示 UIA 暂不可用（已重试过）；空列表表示目标窗口确实没有可操作控件。
+        private static List<ControlInfo> Controls(AutomationElement root)
+        {
+            List<ControlInfo> last = null;
+            for (int attempt = 0; attempt < 2; attempt += 1)
+            {
+                try
+                {
+                    List<ControlInfo> list = ReadControls(root);
+                    if (list.Count > 0) return list;
+                    // 树为空：可能是惰性代理（Chromium）或正忙，等一会儿再看一次。
+                    last = list;
+                }
+                catch
+                {
+                    last = null;
+                }
+                if (attempt == 0) Thread.Sleep(150);
+            }
+            return last;
+        }
+
         private static object Inspect(Dictionary<string, object> request)
         {
             string id = Text(request, "id");
@@ -593,8 +616,11 @@ namespace Neral.Desktop
             catch { return Failure("无法访问目标窗口的 UI Automation 树"); }
             if (root == null) return Failure("无法访问目标窗口的 UI Automation 树");
 
+            List<ControlInfo> found = Controls(root);
+            if (found == null) return Failure("UI Automation 暂时不可用（目标忙或无响应），请重试");
+
             var controls = new List<object>();
-            foreach (ControlInfo info in Controls(root))
+            foreach (ControlInfo info in found)
             {
                 var actions = new List<object>();
                 foreach (string action in info.Actions) actions.Add(action);
@@ -644,8 +670,11 @@ namespace Neral.Desktop
             try { root = AutomationElement.FromHandle(target.Hwnd); }
             catch { return Failure("无法访问目标窗口的 UI Automation 树"); }
 
+            List<ControlInfo> found = Controls(root);
+            if (found == null) return Failure("UI Automation 暂时不可用（目标忙或无响应），请重试");
+
             ControlInfo control = null;
-            foreach (ControlInfo candidate in Controls(root))
+            foreach (ControlInfo candidate in found)
             {
                 if (string.Equals(candidate.Key, key, StringComparison.Ordinal)) { control = candidate; break; }
             }
