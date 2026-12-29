@@ -108,8 +108,33 @@
         </div>
       </section>
       <section class="team-section" data-view="freefall" hidden>
-        <h3>Freefall 接入自检</h3>
-        <p class="team-muted">只在点击时运行：dry-run 握手与专用窗口滚动自检，不读屏、不发送真实输入。</p>
+        <h3>Freefall</h3>
+        <div id="embedded-freefall" class="team-card" aria-labelledby="embedded-title">
+          <h4 id="embedded-title">内置离线操作</h4>
+          <p class="team-muted">内置离线：不联网、不截屏、不读麦克风；只有你预览并确认后才写入所选空白记事本，写入会触发系统确认，不会自动操作。</p>
+          <div class="team-row">
+            <button type="button" id="embedded-list" class="team-primary">刷新记事本</button>
+            <label class="team-muted" for="target">目标</label>
+            <select id="target" aria-label="选择已打开的空白记事本">
+              <option value="" selected disabled>点击“刷新记事本”加载</option>
+            </select>
+          </div>
+          <label class="team-muted" for="text">单行文字（最多 500 字）</label>
+          <input id="text" type="text" maxlength="500" autocomplete="off" placeholder="输入要写入空白记事本的单行文字">
+          <div class="team-actions">
+            <button type="button" id="preview" class="team-primary" disabled>预览</button>
+            <button type="button" id="apply" disabled>确认写入</button>
+            <button type="button" id="embedded-cancel" disabled>取消预览</button>
+          </div>
+          <div id="embedded-preview" class="team-card" hidden>
+            <p class="team-muted">目标：<strong id="embedded-preview-title"></strong></p>
+            <p class="team-text" id="embedded-preview-text"></p>
+          </div>
+          <p class="team-muted" id="embedded-status" role="status" aria-live="polite"></p>
+          <p class="team-error" id="embedded-error" role="alert" hidden></p>
+        </div>
+        <h4>外部服务自检（独立可选）</h4>
+        <p class="team-muted">与上方内置离线操作互相独立。状态探测在打开本页时执行；dry-run 握手与滚动自检只在点击时运行，不读屏、不发送真实输入。</p>
         <div class="team-card" data-freefall>
           <div class="team-row">
             <strong>状态</strong>
