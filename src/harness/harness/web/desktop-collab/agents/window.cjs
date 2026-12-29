@@ -10,6 +10,10 @@ const { createTeam } = require('./team.cjs');
 const { createMailbox } = require('./mailbox.cjs');
 const { createFreefall } = require('./freefall.cjs');
 const { randomUUID } = require('node:crypto');
+const { runtime: embeddedRuntime } = require('./embedded.cjs');
+const desktopModule = (() => { try { return require('./desktop.cjs'); } catch { return null; } })();
+const voiceModule = (() => { try { return require('./voice.cjs'); } catch { return null; } })();
+const companionModule = (() => { try { return require('./companion.cjs'); } catch { return null; } })();
 
 function createWorkbench(root, icon) {
   const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
@@ -18,6 +22,54 @@ function createWorkbench(root, icon) {
   const team = createTeam({ledger:createLedger(root), context:()=>project, list:()=>manager.list()});
   const mailbox = createMailbox({handle:(id,payload)=>team.handle(id,payload)});
   const freefall = createFreefall();
+  let swarmCleaned = false;
+
+  function sendWorkbench(event) {
+    if (win && !win.isDestroyed() && win.webContents.getURL() === page) win.webContents.send('neral:agents:event', event);
+  }
+  function sendPetIntent(intent) {
+    if (win && !win.isDestroyed() && win.webContents.getURL() === page) win.webContents.send('neral:agents:pet', intent);
+  }
+  function pipeState(state) {
+    if (!['listen','think','wait','done','blocked','idle'].includes(state)) return;
+    try { companion?.state?.(state); } catch { /* companion 不可用时忽略 */ }
+    sendWorkbench({ type: 'swarm-state', state });
+  }
+  function onCompanionIntent(intent) {
+    if (!['voice','desktop','stop'].includes(intent)) return;
+    if (intent === 'stop') {
+      Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
+      Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
+      pipeState('idle');
+    }
+    sendPetIntent(intent);
+  }
+  async function confirmDesktop({ summary, title } = {}) {
+    if (!win || win.isDestroyed()) return false;
+    const answer = await dialog.showMessageBox(win, {
+      type: 'question', title: 'Neral · 桌面操作',
+      message: '允许执行这次本机桌面操作吗？',
+      detail: (title ? String(title).slice(0, 120) + '\n\n' : '') + String(summary || '').slice(0, 1200),
+      buttons: ['取消', '确认执行'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    return answer.response === 1;
+  }
+  const desktop = desktopModule?.createDesktop ? desktopModule.createDesktop({
+    dir: embeddedRuntime,
+    confirm: confirmDesktop,
+    active: () => Boolean(!closing && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
+    emit: pipeState,
+  }) : null;
+  const voice = voiceModule?.createVoice ? voiceModule.createVoice({ dir: embeddedRuntime }) : null;
+  const companion = companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null;
+
+  async function cleanupSwarm() {
+    if (swarmCleaned) return;
+    swarmCleaned = true;
+    await Promise.resolve(voice?.dispose?.()).catch(() => {});
+    await Promise.resolve(desktop?.dispose?.()).catch(() => {});
+    await Promise.resolve(companion?.dispose?.()).catch(() => {});
+  }
   const embedded = require('./embedded.cjs').createEmbedded({
     active:()=>!closing && win && !win.isDestroyed() && win.isFocused(),
     async confirm({title,text}) {
@@ -60,10 +112,14 @@ function createWorkbench(root, icon) {
     wc.on('will-navigate', event => event.preventDefault());
     wc.on('will-attach-webview', event => event.preventDefault());
     win.once('ready-to-show', () => win?.show());
+    win.on('blur', () => {
+      Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
+    });
     win.once('closed', () => {
       embedded.clear();
       win = null; selected = null;
       Promise.resolve(freefall.stop()).catch(()=>{});
+      cleanupSwarm();
     });
     win.loadURL(page).catch(error => dialog.showErrorBox('本地智能体加载失败',error.message));
   }
@@ -93,6 +149,25 @@ function createWorkbench(root, icon) {
       throw Error('仅允许本机智能体窗口调用');
     switch (action) {
       case 'embedded': return embedded.handle(id);
+      case 'desktop':
+        if (!desktop) return { ok: false, error: 'desktop 模块未就绪' };
+        return desktop.handle(id);
+      case 'voice': {
+        if (!voice) return { ok: false, error: 'voice 模块未就绪' };
+        const op = id && typeof id === 'object' ? id.op : null;
+        if (!['start','finish','cancel','status'].includes(op)) return { ok: false, error: '未知语音操作' };
+        if (op === 'start' && !win.isFocused()) return { ok: false, error: '请先聚焦本机工作台' };
+        const result = await voice.handle({ op });
+        if (op === 'start' && result?.ok) pipeState('listen');
+        if ((op === 'finish' || op === 'cancel') && result?.ok !== false) pipeState('idle');
+        return result;
+      }
+      case 'pet': {
+        if (!companion) return { ok: false, error: 'companion 模块未就绪' };
+        const op = id && typeof id === 'object' ? id.op : null;
+        if (!['show','hide'].includes(op)) return { ok: false, error: '未知桌宠操作' };
+        return companion.handle({ op });
+      }
       case 'team': return team.handle('operator', id);
       case 'freefall':
         if (!['status','test','stop'].includes(id)) throw Error('未知桌面操作');
@@ -165,6 +240,7 @@ function createWorkbench(root, icon) {
   }
   return { show, setContext, readDelivery:team.readDelivery, async dispose() {
     closing = true;
+    await cleanupSwarm();
     if (win && !win.isDestroyed()) win.destroy();
     ipcMain.removeHandler('neral:agents');
     await manager.dispose();

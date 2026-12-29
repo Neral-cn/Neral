@@ -30,6 +30,8 @@
       "!agents/*.test.cjs",
       "!agents/*.smoke.cjs",
       "agents/index.html",
+      "agents/control.js",
+      "agents/pet/**/*",
       "agents/embedded-runtime/**/*",
       "agents/LICENSES.txt",
       "agents/*.css",
