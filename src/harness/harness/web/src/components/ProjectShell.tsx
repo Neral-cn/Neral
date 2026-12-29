@@ -102,7 +102,9 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
         title: item.title,
         rev: item.task_rev,
         state: item.state,
-        acceptance: item.acceptance,
+        // 服务端 acceptance 是 TEXT NOT NULL DEFAULT ''，可能为空、可能多行；
+        // 运行时仍兜一层，避免旧数据返回 null 时整份快照被拒。
+        acceptance: typeof item.acceptance === 'string' ? item.acceptance : '',
       })),
     };
   }, [data, projectId]);
