@@ -1,0 +1,302 @@
+/* 内置 Freefall 页样式：只作用于 #embedded-freefall，不改动 ui.css / team.css 既有规则。
+   需在 team.css 之后引入（index.html 里紧跟 team.css 一行）。
+   纸米底、墨线、无光晕：下拉 / 输入 / 按钮沿用 team.css 的尺寸、圆角与配色，
+   另补三样——操作目标标注（细墨线框 + 小字标签）、敏感确认卡（双线框 + 朱印确认）、
+   常驻紧急停止（吸底墨色方钮）。
+
+   约定：裸元素即得纸墨基线，基线一律写在 :where(#embedded-freefall) 里，
+   让 team.css 的既有类（.team-card / .team-actions / .team-primary 等）继续生效；
+   需要语义时加下列钩子（类名或 data-variant）：
+     .embedded-actions      操作行
+     .embedded-inline       行内下拉 / 输入组合
+     .embedded-primary      主动作（墨底），等同 [data-variant=primary]
+     .embedded-stopbar      吸底停止条
+     .embedded-stop         紧急停止（墨色方钮），等同 [data-variant=stop]
+     .embedded-target       操作目标框，标签写在 data-label
+     .embedded-confirm      敏感确认卡（双线框）
+     .embedded-seal         确认卡里的朱印确认按钮，等同 [data-variant=confirm]
+     .embedded-scope        确认卡里的「动作 / 范围」清单
+     .embedded-status       次要状态文字
+     .embedded-error        报错文字
+     [role=listbox] / [role=option]  自绘下拉列表 */
+
+#embedded-freefall {
+  --embedded-seal: #943b2f;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#embedded-freefall > :first-child { margin-top: 0 }
+#embedded-freefall > :last-child { margin-bottom: 0 }
+
+:where(#embedded-freefall) :is(h3, h4) {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+:where(#embedded-freefall) :is(p, ul, ol, dl, dd, figure) { margin: 8px 0 }
+:where(#embedded-freefall) :is(ul, ol) { padding-left: 20px }
+:where(#embedded-freefall) :is(code, kbd) {
+  padding: 1px 5px;
+  font: 13px/1.5 ui-monospace, Consolas, "Courier New", monospace;
+  background: #e9e5db7a;
+  border-radius: 4px;
+}
+
+/* 下拉与输入：与 .team-body 的表单同尺寸，窄窗口不撑破面板。 */
+:where(#embedded-freefall) :is(select, textarea, input:not([type=checkbox]):not([type=radio]):not([type=hidden])) {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 15px;
+  color: inherit;
+  background: #ffffff4f;
+  border: 1px solid #b4aea3;
+  border-radius: 5px;
+}
+:where(#embedded-freefall) select { text-overflow: ellipsis }
+:where(#embedded-freefall) textarea { min-height: 76px; line-height: 1.7; resize: vertical }
+:where(#embedded-freefall) input[type=hidden] { display: none }
+:where(#embedded-freefall) :is(input, select, textarea):disabled {
+  color: var(--muted, #706d67);
+  cursor: default;
+}
+:where(#embedded-freefall) :is(input, select, textarea, button):focus-visible {
+  outline: 2px solid #776547;
+  outline-offset: 2px;
+}
+:where(#embedded-freefall) label:has(+ :is(select, input, textarea)) {
+  display: block;
+  margin: 10px 0 4px;
+  font-size: 14px;
+  color: var(--muted, #706d67);
+}
+
+/* 按钮：基线与 .team-actions button 一致，主 / 确认 / 停止用钩子区分。 */
+:where(#embedded-freefall) button {
+  padding: 6px 12px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--line, #cbc7be);
+  border-radius: 5px;
+  white-space: nowrap;
+}
+:where(#embedded-freefall) button:hover:not(:disabled) { background: #fff6; color: #726852 }
+:where(#embedded-freefall) button:disabled { opacity: 0.5; cursor: default }
+
+#embedded-freefall :is(.embedded-primary, [data-variant=primary]) {
+  padding: 7px 14px;
+  font-size: 15px;
+  color: #faf7f1;
+  background: var(--ink, #23221f);
+  border: 1px solid var(--ink, #23221f);
+  border-radius: 5px;
+}
+#embedded-freefall :is(.embedded-primary, [data-variant=primary]):hover:not(:disabled) {
+  color: #faf7f1;
+  background: #414039;
+  border-color: #414039;
+}
+#embedded-freefall :is(.embedded-primary, [data-variant=primary]):disabled { opacity: 0.5 }
+
+#embedded-freefall .embedded-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+#embedded-freefall .embedded-actions > :is(select, input, textarea) {
+  width: auto;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+#embedded-freefall .embedded-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#embedded-freefall .embedded-inline > :is(select, input, textarea) {
+  width: auto;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+/* 自绘下拉列表：墨线边框，选中项用左侧墨条标记，不用高亮色块。 */
+#embedded-freefall :is([role=listbox], .embedded-menu) {
+  margin: 6px 0;
+  padding: 4px;
+  max-height: 240px;
+  overflow: auto;
+  scrollbar-width: thin;
+  list-style: none;
+  background: var(--paper, #f8f5ef);
+  border: 1px solid var(--ink, #23221f);
+  border-radius: 5px;
+}
+#embedded-freefall :is([role=option], .embedded-menu > li) {
+  padding: 6px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  border-radius: 4px;
+  cursor: default;
+}
+#embedded-freefall :is([role=option], .embedded-menu > li):hover { background: #2927200b }
+#embedded-freefall :is([role=option][aria-selected=true], .embedded-menu > li[aria-selected=true]) {
+  background: #e9e6df;
+  box-shadow: inset 2px 0 #3c3b39;
+}
+
+/* 操作目标：细墨线框 + 小字标签，说明此刻会动哪个窗口 / 控件。 */
+#embedded-freefall .embedded-target {
+  position: relative;
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: #ffffff4f;
+  border: 1px solid var(--ink, #23221f);
+  border-radius: 5px;
+}
+#embedded-freefall .embedded-target > :first-child { margin-top: 0 }
+#embedded-freefall .embedded-target > :last-child { margin-bottom: 0 }
+#embedded-freefall .embedded-target::before {
+  content: attr(data-label);
+  position: absolute;
+  top: -0.72em;
+  left: 12px;
+  max-width: calc(100% - 24px);
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted, #706d67);
+  background: var(--paper, #f8f5ef);
+  overflow-wrap: anywhere;
+}
+#embedded-freefall .embedded-target:is([data-state=active], .is-active) {
+  box-shadow: inset 3px 0 0 #3c3b39;
+}
+
+/* 敏感确认卡：双线框与普通卡片区分，确认按钮用朱印色。 */
+#embedded-freefall .embedded-confirm {
+  margin: 12px 0;
+  padding: 14px 16px;
+  background: #ffffff4f;
+  border: 3px double var(--ink, #23221f);
+  border-radius: 8px;
+}
+#embedded-freefall .embedded-confirm > :first-child { margin-top: 0 }
+#embedded-freefall .embedded-confirm > :last-child { margin-bottom: 0 }
+#embedded-freefall .embedded-confirm :is(h3, h4, .embedded-confirm-title) {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+#embedded-freefall .embedded-scope {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+#embedded-freefall .embedded-scope > li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 14px;
+  padding: 6px 0;
+  font-size: 14px;
+  line-height: 1.6;
+  border-bottom: 1px solid var(--faint, #e4e0d8);
+}
+#embedded-freefall .embedded-scope > li:last-child { border-bottom: 0 }
+#embedded-freefall .embedded-scope :is(strong, b, .embedded-scope-key) { flex: none; font-weight: 500 }
+#embedded-freefall .embedded-scope :is(span, .embedded-scope-val) {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+#embedded-freefall :is(.embedded-seal, [data-variant=confirm]) {
+  padding: 7px 16px;
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  color: #faf7f1;
+  background: var(--embedded-seal, #943b2f);
+  border: 1px solid var(--embedded-seal, #943b2f);
+  border-radius: 4px;
+}
+#embedded-freefall :is(.embedded-seal, [data-variant=confirm]):hover:not(:disabled) {
+  color: #faf7f1;
+  background: #7d3228;
+  border-color: #7d3228;
+}
+#embedded-freefall :is(.embedded-seal, [data-variant=confirm]):disabled { opacity: 0.5 }
+
+/* 紧急停止：吸底常驻，不随内容滚走；墨色方钮，无闪烁无光晕。 */
+#embedded-freefall .embedded-stopbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 0 2px;
+  background: var(--paper, #f8f5ef) url("../dist/paper.png") repeat;
+  background-size: 500px 500px;
+  border-top: 1px solid var(--line, #cbc7be);
+}
+#embedded-freefall :is(.embedded-stop, [data-variant=stop]) {
+  min-width: 44px;
+  padding: 7px 16px;
+  font-size: 15px;
+  color: #faf7f1;
+  background: var(--ink, #23221f);
+  border: 1px solid var(--ink, #23221f);
+  border-radius: 5px;
+}
+#embedded-freefall :is(.embedded-stop, [data-variant=stop]):hover:not(:disabled) {
+  color: #faf7f1;
+  background: #414039;
+  border-color: #414039;
+}
+#embedded-freefall :is(.embedded-stop, [data-variant=stop]):disabled { opacity: 0.5 }
+
+#embedded-freefall .embedded-status {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted, #706d67);
+}
+#embedded-freefall .embedded-error {
+  margin: 8px 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #943b2f;
+}
+
+/* 小窗：与 team.css 同断点（760 / 520 宽、520 高）。 */
+@media (max-width: 760px) {
+  #embedded-freefall .embedded-target { padding: 10px 12px }
+  #embedded-freefall .embedded-confirm { padding: 12px 14px }
+}
+@media (max-width: 520px) {
+  #embedded-freefall .embedded-actions { width: 100%; margin-left: 0 }
+  #embedded-freefall .embedded-actions > button { flex: 1 1 auto }
+  #embedded-freefall :is(.embedded-actions, .embedded-inline) > :is(select, input, textarea) { flex: 1 1 100% }
+  #embedded-freefall .embedded-scope > li {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  #embedded-freefall .embedded-scope :is(span, .embedded-scope-val) { text-align: left }
+  #embedded-freefall .embedded-stopbar { justify-content: stretch }
+  #embedded-freefall :is(.embedded-stop, [data-variant=stop]) { flex: 1 1 auto }
+  #embedded-freefall .embedded-confirm { padding: 10px 12px }
+}
+@media (max-height: 520px) {
+  #embedded-freefall .embedded-stopbar { padding: 6px 0 0 }
+  #embedded-freefall :is(.embedded-target, .embedded-confirm) { margin: 8px 0 }
+}
