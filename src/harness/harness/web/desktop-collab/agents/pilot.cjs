@@ -347,6 +347,37 @@ function invokePilot(dir, payload, { timeoutMs = CALL_TIMEOUT_MS } = {}) {
 
 const sleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); if (t.unref) t.unref(); });
 
+// 一句话说明这一步要做什么：每步确认框的文案，也是事件里的 detail。
+// 坐标取换算后的屏幕像素；输入只说字符数，不回显内容。
+function describe(action, request) {
+  const at = request && Number.isFinite(request.x) && Number.isFinite(request.y)
+    ? `（${request.x}, ${request.y}）`
+    : '';
+  switch (action.type) {
+    case 'move':
+      return '移动鼠标到' + at;
+    case 'click': {
+      const button = action.button === 'right' ? '右键' : action.button === 'middle' ? '中键' : '左键';
+      const times = (action.count || 1) > 1 ? ` ${action.count} 次` : ' 一次';
+      return button + '点击' + at + times;
+    }
+    case 'double':
+      return '双击' + at;
+    case 'drag':
+      return '从' + at + `拖到（${request.toX}, ${request.toY}）`;
+    case 'scroll': {
+      const amount = request.delta > 0 ? `向下 ${request.delta}` : `向上 ${Math.abs(request.delta)}`;
+      return '在' + at + '滚动' + amount;
+    }
+    case 'type':
+      return `输入 ${[...action.text].length} 个字符`;
+    case 'key':
+      return '按键 ' + action.keys.join('+');
+    default:
+      return action.type;
+  }
+}
+
 function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {}) {
   if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir)) throw new TypeError('dir must be an absolute path');
   if (typeof confirm !== 'function') throw new TypeError('confirm required');
@@ -359,12 +390,19 @@ function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {
   let running = false;
   let stopped = false;
   let disposed = false;
-  let approved = false;
 
   function state(name) {
     if (typeof emit === 'function') {
       try { emit(name); } catch { /* 监听方异常不影响执行 */ }
     }
+  }
+
+  // 事件对象：window 转发给界面用。状态字符串与事件对象并行发送，互不替代。
+  function event(phase, extra) {
+    if (typeof emit !== 'function') return;
+    try {
+      emit({ type: 'pilot', phase, ...(extra || {}) });
+    } catch { /* 监听方异常不影响执行 */ }
   }
 
   async function capture(maxEdge = MAX_CAPTURE_EDGE) {
@@ -424,19 +462,21 @@ function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {
 
     running = true;
     stopped = false;
-    approved = false;
     const trail = [];
     const system = systemPrompt();
 
     try {
       state('listen');
+      event('start', { step: 0, detail: instruction.trim() });
       let shot = await capture();
-      if (stopped) { state('idle'); return { ok: false, error: '已停止' }; }
+      event('screenshot', { step: 0, detail: `${shot.width}x${shot.height}` });
+      if (stopped) { state('idle'); event('stopped', { step: 0 }); return { ok: false, error: '已停止' }; }
 
       for (let step = 0; step < steps; step += 1) {
         if (stopped) break;
 
         state('think');
+        event('thinking', { step });
         let reply;
         try {
           reply = await model.complete({
@@ -454,6 +494,7 @@ function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {
         } catch (error) {
           // 模型失败不重试，直接停下。
           state('blocked');
+          event('error', { step, detail: '模型调用失败' });
           return { ok: false, error: '模型调用失败：' + String(error.message || error) };
         }
         if (stopped) break;
@@ -461,12 +502,14 @@ function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {
         const parsed = parseActions(reply);
         if (!parsed.ok) {
           state('blocked');
+          event('error', { step, detail: '模型输出无法解析' });
           return { ok: false, error: '模型输出无法解析：' + parsed.error };
         }
 
         for (const action of parsed.actions) {
           if (stopped) break;
           if (action.type === 'done') {
+            event('done', { step, detail: action.summary || '' });
             state('done');
             return { ok: true, done: true, summary: action.summary || '', steps: trail.length, trail };
           }
@@ -475,49 +518,59 @@ function createPilot({ dir, confirm, emit, provider, maxSteps = 12, invoke } = {
             continue;
           }
 
-          // 第一个真正的写动作之前，要一次系统确认；拒绝即整体取消。
-          if (!approved) {
-            state('wait');
-            let verdict = false;
-            try {
-              verdict = await confirm({
-                summary: '将在本机执行：' + instruction.trim(),
-                title: 'Neral Pilot',
-              });
-            } catch {
-              verdict = false;
-            }
-            if (!verdict) { state('idle'); return { ok: false, error: '已取消' }; }
-            approved = true;
-            if (stopped) break;
-          }
-
           const request = toRequest(action, shot);
           if (!request) {
             state('blocked');
+            event('error', { step, detail: '不支持的动作：' + action.type });
             return { ok: false, error: '不支持的动作：' + action.type };
           }
+
+          // 每一步都要确认：弹不弹窗由 window 决定，拒绝就停，不重试、不继续。
+          state('wait');
+          let verdict = false;
+          try {
+            verdict = await confirm({
+              summary: describe(action, request),
+              title: 'Neral Pilot',
+            });
+          } catch {
+            verdict = false;
+          }
+          if (!verdict) {
+            state('idle');
+            event('stopped', { step, action: action.type, detail: '已取消' });
+            return { ok: false, error: '已取消' };
+          }
+          if (stopped) break;
+
+          event('action', { step, action: action.type, detail: describe(action, request) });
           const result = await send(request);
           if (!result || result.ok !== true) {
             state('blocked');
+            event('error', { step, action: action.type, detail: String((result && result.error) || '动作执行失败') });
             return { ok: false, error: String((result && result.error) || '动作执行失败') };
           }
+          event('result', { step, action: action.type });
           trail.push(action.type === 'type' ? 'type' : action.type);
         }
 
         if (stopped) break;
         // 执行完再截屏，给下一轮看最新画面。
         shot = await capture();
+        event('screenshot', { step: step + 1, detail: `${shot.width}x${shot.height}` });
       }
 
       if (stopped) {
         state('idle');
+        event('stopped', { detail: '已停止' });
         return { ok: false, error: '已停止' };
       }
       state('blocked');
+      event('error', { detail: `已达到 ${steps} 步上限` });
       return { ok: false, error: `已达到 ${steps} 步上限，未完成` };
     } catch (error) {
       state('blocked');
+      event('error', { detail: '本机操作未完成' });
       return { ok: false, error: '本机操作未完成：' + String(error.message || error) };
     } finally {
       running = false;
@@ -565,6 +618,7 @@ module.exports = {
   parseLine,
   parseActions,
   scalePoint,
+  describe,
   envProvider,
   systemPrompt,
   invokePilot,
