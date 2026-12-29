@@ -417,6 +417,207 @@ aside > header > img { min-width: 0; }
   cursor: default;
 }
 
+/* 智能模式：输入指令、开始/停止、每步确认与全局语音热键开关、步骤与结果。 */
+#control-panel[data-control-active="smart"] .control-run,
+#control-panel[data-control-active="smart"] .control-preview {
+  display: none;
+}
+
+.control-pilot { padding-top: 8px; }
+.control-pilot > label.control-muted { display: block; margin-bottom: 2px; }
+
+.control-pilot-form {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.control-pilot-form input[type="text"] {
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #b4aea3;
+  border-radius: 5px;
+  background: #ffffff5c;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.control-pilot-form input[type="text"]:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 1px;
+}
+
+.control-pilot-form > button {
+  flex: none;
+  padding: 8px 14px;
+  border: 1px solid var(--control-line);
+  border-radius: 5px;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.control-pilot-form > button:hover:not(:disabled) {
+  background: #ffffff66;
+  border-color: var(--control-ink);
+}
+
+.control-pilot-form .control-pilot-stop {
+  border-color: var(--control-ink);
+  color: var(--control-ink);
+}
+
+.control-pilot-form .control-pilot-stop:hover:not(:disabled) {
+  background: var(--control-ink);
+  border-color: var(--control-ink);
+  color: #faf7f1;
+}
+
+.control-pilot-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 10px 0 0;
+}
+
+.control-pilot-options + .control-pilot-options { margin-top: 6px; }
+
+.control-pilot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.control-pilot-toggle input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--control-ink);
+  cursor: pointer;
+}
+
+.control-pilot-toggle:has(input:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.control-pilot-toggle input:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
+
+.control-pilot-options .control-muted { flex: 1 1 240px; min-width: 0; }
+
+.control-pilot-status {
+  margin: 12px 0 0;
+  min-height: 1.6em;
+}
+
+.control-pilot-error { margin: 10px 0 0; }
+
+.control-pilot-steps {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.control-pilot-steps:empty { display: none; }
+
+.control-pilot-step {
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  background: #ffffff4f;
+}
+
+.control-pilot-step[data-state="working"],
+.control-pilot-step[data-state="planned"] {
+  border-color: var(--control-ink);
+}
+
+.control-pilot-step[data-state="error"] {
+  border-color: #943b2f88;
+  background: #943b2f0a;
+}
+
+.control-pilot-step[data-state="stopped"] { opacity: 0.72; }
+
+.control-pilot-step-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.control-pilot-step-index {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.control-pilot-step-state {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  color: var(--control-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.control-pilot-step[data-state="working"] .control-pilot-step-state,
+.control-pilot-step[data-state="planned"] .control-pilot-step-state,
+.control-pilot-step[data-state="done"] .control-pilot-step-state {
+  border-color: var(--control-ink);
+  color: var(--control-ink);
+}
+
+.control-pilot-step[data-state="error"] .control-pilot-step-state {
+  border-color: #943b2f88;
+  color: #943b2f;
+}
+
+.control-pilot-step-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 3px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.control-pilot-step-label {
+  flex: none;
+  min-width: 34px;
+  color: var(--control-muted);
+  font-size: 13px;
+}
+
+.control-pilot-step-value { min-width: 0; }
+
+.control-pilot-step-line.is-pending .control-pilot-step-value {
+  color: var(--control-muted);
+}
+
+.control-pilot-empty {
+  padding: 18px 0 6px;
+}
+
 @media (max-width: 760px) {
   #control-panel {
     width: calc(100vw - 16px);
@@ -437,6 +638,8 @@ aside > header > img { min-width: 0; }
   .control-tabs button { font-size: 15px; }
   .control-actions > button { flex: 1 1 auto; }
   .control-step-text { margin-left: 0; }
+  .control-pilot-form input[type="text"] { flex-basis: 100%; }
+  .control-pilot-form > button { flex: 1 1 auto; }
 }
 
 @media (max-height: 560px) {
