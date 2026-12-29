@@ -72,7 +72,7 @@ test('planner 能把中文复合指令拆成多步（只读调用）', () => {
   const { createPlanner } = require(path.join(ROOT, 'planner.cjs'));
   const controls = [
     { key: 'k-run', name: '运行自检', role: 'ControlType.Button', actions: ['invoke'] },
-    { key: 'k-agree', name: '启用开关', role: 'ControlType.CheckBox', actions: ['toggle'] },
+    { key: 'k-agree', name: '启用开关', role: 'ControlType.CheckBox', actions: ['toggle'], checked: false },
   ];
   const planned = createPlanner().plan({ text: '点击运行自检，然后勾选启用开关', controls, target: 'win-1' });
   assert.equal(planned.ok, true, planned.error);

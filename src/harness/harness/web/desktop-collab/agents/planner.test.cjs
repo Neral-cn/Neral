@@ -70,7 +70,7 @@ test('目标已满足时标记跳过，不反转', () => {
   const alreadyOff = plan('取消勾选同意条款');
   assert.equal(alreadyOff.ok, true);
   assert.equal(alreadyOff.steps[0].skip, true);
-  assert.equal(alreadyOff.steps[0].expectedChecked, undefined);
+  assert.equal(alreadyOff.steps[0].expectedChecked, false);
   assert.match(alreadyOff.summary, /跳过/);
 
   // 已经勾选，再说「勾选」也应跳过。
@@ -78,6 +78,7 @@ test('目标已满足时标记跳过，不反转', () => {
   const alreadyOn = plan('勾选同意条款', onList);
   assert.equal(alreadyOn.ok, true);
   assert.equal(alreadyOn.steps[0].skip, true);
+  assert.equal(alreadyOn.steps[0].expectedChecked, true);
 });
 
 test('切换不需要方向，读不到 checked 也允许', () => {

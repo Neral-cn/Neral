@@ -552,7 +552,8 @@ test('自然中文「勾选」带 expectedChecked 交给执行器', async () => 
   assert.equal(out.ok, true);
   const applied = runtime.calls.filter((c) => c.op === 'apply');
   assert.equal(applied.length, 1);
-  assert.equal(applied[0].expectedChecked, true, '勾选必须带上方向，不能盲翻');
+  // 执行器按前置状态校验：未勾选时勾选，前置值是 false。
+  assert.equal(applied[0].expectedChecked, false, '勾选必须带上方向，不能盲翻');
   desktop.dispose();
 });
 
@@ -566,7 +567,9 @@ test('「取消勾选」在已勾选时带 expectedChecked=false', async () => {
   assert.match(preview.summary, /取消勾选/);
   const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
   assert.equal(out.ok, true);
-  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, false);
+  // 已勾选时取消勾选，前置值是 true。
+  // 已勾选时取消勾选：执行器按前置状态校验，前置值是 true。
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, true);
   desktop.dispose();
 });
 
@@ -628,6 +631,7 @@ test('手选也可以带方向，语义与自然中文一致', async () => {
   assert.equal(preview.ok, true);
   const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
   assert.equal(out.ok, true);
-  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, true);
+  // 未勾选时勾选：前置值是 false。
+  assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, false);
   desktop.dispose();
 });

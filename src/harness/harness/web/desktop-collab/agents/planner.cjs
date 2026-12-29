@@ -199,7 +199,9 @@ function parseStep(text, controls) {
     }
     // 目标已满足：不再翻转，标记跳过。
     if (control.checked === verb.desired) {
-      return { ok: true, step: { ...step, skip: true, reason: '已满足' } };
+      // 跳过只是预览时的判断：多步指令里前一步可能已经改变了状态，
+      // 所以方向必须保留，执行时按实时状态重新判定。
+      return { ok: true, step: { ...step, expectedChecked: verb.desired, skip: true, reason: '已满足' } };
     }
     return { ok: true, step: { ...step, expectedChecked: verb.desired } };
   }
@@ -229,7 +231,7 @@ function summarize(steps) {
           : step.expectedChecked === false
             ? `取消勾选「${step.name}」`
             : `切换「${step.name}」的勾选状态`;
-        return step.skip ? `${base}（已是目标状态，跳过）` : base;
+        return step.skip ? `${base}（执行时若已是目标状态则跳过）` : base;
       }
       return `${verb}「${step.name}」`;
     })

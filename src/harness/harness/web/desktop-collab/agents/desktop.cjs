@@ -151,7 +151,9 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   }
 
   // 控件必须仍存在，且 key/name/role 与预览时一致、动作仍被支持。
+  let lastControl = null;
   async function verifyControl(id, step) {
+    lastControl = null;
     const inspected = await call({ op: 'inspect', id });
     const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
     const control = controls.find((item) => item.key === step.key);
@@ -167,6 +169,7 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
       if (typeof control.checked !== 'boolean') return false;
       if (control.checked === step.expectedChecked) return false;
     }
+    lastControl = control;
     return true;
   }
 
@@ -302,10 +305,26 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
       for (const step of request.steps) {
         if (!alive(gen)) return fail('已停止');
 
-        // 预览时已判定目标状态满足：跳过，不翻转，避免反向操作。
+        // 预览时已判定目标状态满足。
         if (step.skip) {
-          skipped.push(step);
-          continue;
+          // 没有方向的手选切换：沿用预览判定，直接跳过。
+          if (step.expectedChecked == null) {
+            skipped.push(step);
+            continue;
+          }
+          // 有方向的勾选：多步指令里前一步可能已经改变了状态，按实时状态重判，
+          // 仍然满足才跳过；需要翻转就回到正常流程执行。
+          if (!await verifyTarget(request)) return fail('目标已变化，已停止');
+          if (!alive(gen)) return fail('已停止');
+          const live = await call({ op: 'inspect', id: request.id });
+          if (!alive(gen)) return fail('已停止');
+          const control = (Array.isArray(live.controls) ? live.controls : []).find((item) => item.key === step.key);
+          if (!control || control.name !== step.name) return fail('控件已变化，已停止');
+          if (typeof control.checked === 'boolean' && control.checked === step.expectedChecked) {
+            skipped.push(step);
+            continue;
+          }
+          step.skip = false;
         }
 
         // 每一动之前都重新确认目标与控件，任何一项变化就停下，
@@ -325,8 +344,11 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
           key: step.key,
           action: step.action,
           ...(step.text != null ? { text: step.text } : {}),
-          // 方向型勾选带上前置期望，让执行器再核一次。
-          ...(step.expectedChecked != null ? { expectedChecked: step.expectedChecked } : {}),
+          // 执行器把 expectedChecked 当作「切换前置状态」校验（当前值必须等于它才翻），
+          // 与 planner 的目标态语义相反；这里传刚刚复核读到的当前值，让执行器再核一次。
+          ...(step.expectedChecked != null && lastControl && typeof lastControl.checked === 'boolean'
+            ? { expectedChecked: lastControl.checked }
+            : {}),
         };
         const result = await call(payload);
         results.push(result);
