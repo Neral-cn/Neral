@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { routeProjectId, validateContext } = require('./agents/project-context.cjs');
 
 const APP_NAME = 'Neral Collaboration';
 app.setName(APP_NAME);
@@ -99,10 +100,51 @@ let setupBusy = false;
 let setupCompleted = false;
 let stopping = false;
 let localAgents;
-function openAgents() {
-  if (silent || stopping) return;
+// 最近一次可信的项目快照：只保存当前路由项目，导航离开或换项目即清空。
+let agentsContext = null;
+
+// 快捷键/启动参数打开时沿用手头快照，但必须与当前窗口路由项目一致，否则按无项目处理。
+function contextForWindow() {
+  if (!win || win.isDestroyed()) return null;
+  const id = routeProjectId(win.webContents.mainFrame?.url || '');
+  return id && agentsContext && agentsContext.id === id ? agentsContext : null;
+}
+
+// 把快照推给智能体窗口。窗口实现尚未支持 setContext 时只保留本地状态，不影响打开。
+function forwardAgentsContext(context) {
+  if (!localAgents || typeof localAgents.setContext !== 'function') return false;
+  try {
+    const pending = localAgents.setContext(context);
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(error => console.error('[agents]', error && error.message));
+    }
+    return true;
+  } catch (error) {
+    console.error('[agents]', error && error.message);
+    return false;
+  }
+}
+
+// 唯一改动 agentsContext 的入口：先换快照，再同时告诉智能体窗口。
+function applyAgentsContext(context) {
+  agentsContext = context;
+  return forwardAgentsContext(context);
+}
+
+// 导航、关窗、渲染进程消失：必须把「没有项目」也推给智能体窗口。
+// 只清主进程变量会让已退出的会话继续看到上一个项目的任务。
+function clearAgentsContext() {
+  return applyAgentsContext(null);
+}
+
+function openAgents(context) {
+  if (silent || stopping) return false;
   localAgents ??= require('./agents/window.cjs').createWorkbench(path.join(dataDir,'agents'), iconPath());
-  localAgents.show();
+  const next = context === undefined ? contextForWindow() : context;
+  localAgents.show(next);
+  // 快捷键/启动参数路径没有经过 IPC，这里补一次转发；同值重复调用是幂等的。
+  forwardAgentsContext(next);
+  return true;
 }
 
 function installAgentsShortcut(window) {
@@ -320,14 +362,32 @@ ipcMain.handle('neral:network', async (event, action) => {
   return network.request(action);
 });
 
-ipcMain.handle('neral:open-agents', (event) => {
+ipcMain.handle('neral:open-agents', (event, context) => {
   const contents = win?.webContents;
   if (!contents || stopping || silent || event.sender !== contents ||
       !event.senderFrame || event.senderFrame !== contents.mainFrame) return false;
   const page = new URL(event.senderFrame.url);
   if (![localUrl, workbenchUrl()].some(url => new URL(url).origin === page.origin) ||
       !/^#\/p\/[^/]+/.test(page.hash)) return false;
-  openAgents();
+  // 载荷必须形状合法，且项目 id 与当前路由一致；否则拒绝，不静默换成别的项目。
+  const checked = validateContext(context === undefined ? null : context);
+  if (!checked.ok) return false;
+  if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
+  applyAgentsContext(checked.value);
+  return openAgents(checked.value);
+});
+
+// 项目数据更新只替换快照，不主动弹窗；清空（null）用于退项目、退出登录或导航离开。
+ipcMain.handle('neral:agents-context', (event, context) => {
+  const contents = win?.webContents;
+  if (!contents || stopping || silent || event.sender !== contents ||
+      !event.senderFrame || event.senderFrame !== contents.mainFrame) return false;
+  const page = new URL(event.senderFrame.url);
+  if (![localUrl, workbenchUrl()].some(url => new URL(url).origin === page.origin)) return false;
+  const checked = validateContext(context);
+  if (!checked.ok) return false;
+  if (checked.value && checked.value.id !== routeProjectId(page.hash)) return false;
+  applyAgentsContext(checked.value);
   return true;
 });
 
@@ -364,6 +424,10 @@ async function openWorkbench() {
   });
   Menu.setApplicationMenu(null);
   installAgentsShortcut(win);
+  // 整页刷新或换地址：旧快照不再对应当前路由，要同步告诉智能体窗口，不能只清本地变量。
+  win.webContents.on('did-navigate', () => { clearAgentsContext(); });
+  // 主页面渲染进程挂掉时渲染层不会再上报，同样按「没有项目」处理。
+  win.webContents.on('render-process-gone', () => { clearAgentsContext(); });
   installWindowSecurity(win.webContents, targetOrigin);
   win.once('ready-to-show', () => {
     if (!silent) win.show();
@@ -383,6 +447,7 @@ async function openWorkbench() {
   });
   win.on('closed', () => {
     win = null;
+    clearAgentsContext();
     if (!silent && !stopping) app.quit();
   });
   try {

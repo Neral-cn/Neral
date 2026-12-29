@@ -26,8 +26,17 @@ interface TechValue { open: boolean; toggle: () => void; close: () => void }
 const TechContext = createContext<TechValue>({ open: false, toggle: () => {}, close: () => {} });
 export const useTech = () => useContext(TechContext);
 
+// 交给本地智能体窗口的最小项目快照；形状与 desktop-collab/agents/project-context.cjs 一致。
+interface AgentTaskSnapshot { id: string; title: string; rev: number; state: Task['state']; acceptance: string }
+interface AgentProjectSnapshot { id: string; name: string; tasks: AgentTaskSnapshot[] }
+
 declare global {
-  interface Window { neralDesktop?: { openAgents: () => Promise<boolean> } }
+  interface Window {
+    neralDesktop?: {
+      openAgents: (context?: AgentProjectSnapshot | null) => Promise<boolean>;
+      setAgentsContext?: (context: AgentProjectSnapshot | null) => Promise<boolean>;
+    };
+  }
 }
 
 const TABS = [
@@ -74,9 +83,45 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
   const { data, loading, error, refresh } = useProject();
   const { logout } = useSession();
   const toast = useToast();
+
+  // 左栏打开时交给智能体窗口的项目快照；只含展示所需字段，不带任何凭据。
+  const agentsContext = useMemo<AgentProjectSnapshot | null>(() => {
+    const project = data?.project;
+    // 路由切换的瞬间 data 可能还停在上一项目：宁可不传，也不要让智能体窗口显示错误项目。
+    if (!project || project.id !== projectId) return null;
+    return {
+      id: project.id,
+      name: project.name,
+      tasks: (data?.tasks ?? []).map((item) => ({
+        id: item.id,
+        title: item.title,
+        rev: item.task_rev,
+        state: item.state,
+        acceptance: item.acceptance,
+      })),
+    };
+  }, [data, projectId]);
+
+  function pushContext(context: AgentProjectSnapshot | null) {
+    try {
+      const pending = window.neralDesktop?.setAgentsContext?.(context);
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch { /* 桌面宿主可能已退出 */ }
+  }
+
+  // 项目数据刷新后同步快照；连续刷新只发最后一次。
+  useEffect(() => {
+    if (!agentsContext) return;
+    const timer = setTimeout(() => pushContext(agentsContext), 150);
+    return () => clearTimeout(timer);
+  }, [agentsContext]);
+
+  // 退项目、退出登录或导航离开：清空快照，避免智能体窗口继续挂着旧项目。
+  useEffect(() => () => pushContext(null), [projectId]);
+
   async function openAgents() {
     try {
-      if (await window.neralDesktop?.openAgents()) return;
+      if (await window.neralDesktop?.openAgents(agentsContext)) return;
     } catch { /* The desktop host may already be closing. */ }
     toast(tr('无法打开多智能体工作台，请重试或使用 Ctrl + Shift + J。', 'Could not open the agent workspace. Retry or press Ctrl + Shift + J.'));
   }
@@ -135,7 +180,7 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
     return (
       <div className="boot">
         <p>{error?.message ?? '无法加载项目'}</p>
-        {error?.status === 401 ? <button className="outline" onClick={logout}>重新登录</button>
+        {error?.status === 401 ? <button className="outline" onClick={() => { pushContext(null); logout(); }}>重新登录</button>
           : <button className="outline" onClick={refresh}>{tr("重试", "Retry")}</button>}
         <Link to="/projects">{tr("返回项目列表", "Back to projects")}</Link>
       </div>
