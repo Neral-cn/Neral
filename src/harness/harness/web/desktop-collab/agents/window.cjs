@@ -35,13 +35,34 @@ function createWorkbench(root, icon) {
     try { companion?.state?.(state); } catch { /* companion 不可用时忽略 */ }
     sendWorkbench({ type: 'swarm-state', state });
   }
-  function onCompanionIntent(intent) {
+  async function focusWorkbench() {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      return;
+    }
+    // 工作台已关闭：重建窗口并等页面加载完成后再转发意图。
+    show();
+    const target = win;
+    if (!target) return;
+    for (let i = 0; i < 100; i += 1) {
+      if (target.isDestroyed()) return;
+      if (!target.webContents.isLoading()) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!target.isDestroyed()) { target.show(); target.focus(); }
+  }
+  async function onCompanionIntent(intent) {
     if (!['voice','desktop','stop'].includes(intent)) return;
     if (intent === 'stop') {
       Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
       Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
       pipeState('idle');
+      sendPetIntent(intent);
+      return;
     }
+    await focusWorkbench();
     sendPetIntent(intent);
   }
   async function confirmDesktop({ summary, title } = {}) {
@@ -60,7 +81,13 @@ function createWorkbench(root, icon) {
     active: () => Boolean(!closing && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
     emit: pipeState,
   }) : null;
-  const voice = voiceModule?.createVoice ? voiceModule.createVoice({ dir: embeddedRuntime }) : null;
+  let voice = null;
+  try {
+    voice = voiceModule?.createVoice ? voiceModule.createVoice({ dir: embeddedRuntime }) : null;
+  } catch {
+    // 缺 Voice.exe 或初始化失败时只让语音暂不可用，不能拖垮整个应用。
+    voice = null;
+  }
   const companion = companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null;
 
   async function cleanupSwarm() {
@@ -118,6 +145,9 @@ function createWorkbench(root, icon) {
     win.once('closed', () => {
       embedded.clear();
       win = null; selected = null;
+      // 工作台关闭时立刻中断桌面执行与语音采集，避免后台自动执行。
+      Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
+      Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
       Promise.resolve(freefall.stop()).catch(()=>{});
       cleanupSwarm();
     });
@@ -153,14 +183,18 @@ function createWorkbench(root, icon) {
         if (!desktop) return { ok: false, error: 'desktop 模块未就绪' };
         return desktop.handle(id);
       case 'voice': {
-        if (!voice) return { ok: false, error: 'voice 模块未就绪' };
+        if (!voice) return { ok: false, error: '语音模块暂不可用' };
         const op = id && typeof id === 'object' ? id.op : null;
         if (!['start','finish','cancel','status'].includes(op)) return { ok: false, error: '未知语音操作' };
         if (op === 'start' && !win.isFocused()) return { ok: false, error: '请先聚焦本机工作台' };
-        const result = await voice.handle({ op });
-        if (op === 'start' && result?.ok) pipeState('listen');
-        if ((op === 'finish' || op === 'cancel') && result?.ok !== false) pipeState('idle');
-        return result;
+        try {
+          const result = await voice.handle({ op });
+          if (op === 'start' && result?.ok) pipeState('listen');
+          if ((op === 'finish' || op === 'cancel') && result?.ok !== false) pipeState('idle');
+          return result;
+        } catch {
+          return { ok: false, error: '语音模块暂不可用' };
+        }
       }
       case 'pet': {
         if (!companion) return { ok: false, error: 'companion 模块未就绪' };
@@ -240,6 +274,8 @@ function createWorkbench(root, icon) {
   }
   return { show, setContext, readDelivery:team.readDelivery, async dispose() {
     closing = true;
+    await Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
+    await Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
     await cleanupSwarm();
     if (win && !win.isDestroyed()) win.destroy();
     ipcMain.removeHandler('neral:agents');
