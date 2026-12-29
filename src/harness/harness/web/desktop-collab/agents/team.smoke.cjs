@@ -164,14 +164,13 @@ async function openPanel() {
 
 async function closePanel() {
   const byButton = await js(`(() => {
-    const button = document.querySelector('[data-team-close]') ||
-      [...document.querySelectorAll('#team-panel .team-head button')]
-        .find(item => /关闭|关闭协作/.test(item.textContent));
+    const button = document.getElementById('team-close') ||
+      document.querySelector('#team-panel [data-team-close]');
     if (!button) return false;
     button.click();
     return true;
   })()`);
-  if (!byButton) await js('document.getElementById("team-panel").close()');
+  assert.equal(byButton, true, '缺少 #team-close 关闭按钮');
   await poll(() => js('document.getElementById("team-panel").open === false'), '协作面板关闭');
   await poll(() => js('document.getElementById("team-toggle").getAttribute("aria-expanded") === "false"'),
     '关闭状态同步');
