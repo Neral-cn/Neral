@@ -226,6 +226,20 @@ async function pack() {
   console.log('[collab] ============================================');
 }
 
+function copyPetAssets() {
+  const source = path.join(web, 'desktop-pet');
+  const out = path.join(collab, 'agents', 'pet');
+  if (!fs.existsSync(path.join(source, 'index.html'))) fail('缺少 web/desktop-pet，无法复用餐宠素材');
+  fs.rmSync(out, { recursive: true, force: true });
+  fs.mkdirSync(path.join(out, 'renderer'), { recursive: true });
+  for (const name of ['index.html', 'bundle.js', 'preload.cjs']) {
+    fs.copyFileSync(path.join(source, name), path.join(out, name));
+  }
+  fs.copyFileSync(path.join(source, 'renderer', 'ui.css'), path.join(out, 'renderer', 'ui.css'));
+  fs.cpSync(path.join(source, 'assets'), path.join(out, 'assets'), { recursive: true });
+  console.log('[collab] pet assets 从 web/desktop-pet 复制到 agents/pet');
+}
+
 async function buildAgents() {
   const agents = path.join(collab, 'agents');
   for (const module of ['sessions','worktrees','cli']) {
@@ -242,6 +256,7 @@ async function buildAgents() {
 }
 
 await buildAgents();
+copyPetAssets();
 await buildServer();
 copyAssets();
 if (!process.argv.includes('--no-pack')) {
