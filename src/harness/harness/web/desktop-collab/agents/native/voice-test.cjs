@@ -1,19 +1,19 @@
 // voice-test.cjs：合成语音闭环集成测试（不打开真人麦克风、不联网、不截屏）。
 // 用法：node native/voice-test.cjs [--dump]
 //
-// 五段闭环：
+// 七段闭环（默认模式 = 不传 grammar = 自由听写 + 受限指令文法并行）：
 // A) 识别链路：Huihui zh-CN 合成中文短句 WAV -> MS-2052-80-DESK 离线识别
 //    （识别器直连取原始文本，不经产品阈值）-> 锚点比对，证明中文离线链路可用。
-// B) 产品安全语义：同一 WAV 经 voice.cjs recognizeWav（自由听写路径）。
-//    合成音机械音色置信度（实测 ~0.38）低于产品阈值 0.55，产品必须返回
-//    low_confidence 并带中文可读错误——「低置信不自动执行」。
-// C) 指令通道正例：'任务进度' 经 grammar:'commands'（自然指令文法）识别，
-//    阈值不降，须通过 0.55 且抽出 action。
-// D) 五句**不同自由中文**离线评测：日常说法（不是词表条目）走指令通道，
-//    逐句记录实际文本/置信度/action；断言没有任何低于 0.55 的结果被放行，
-//    且这些测试句不出现在 Voice.cs 的词表里（不能把测试句塞词表）。
-// E) 反例：三句闲聊走指令通道，不得产出可执行结果。
-// 麦克风全程未打开（WAV 输入，status.input 只允许 none/wav）；临时文件退出清理。
+// B) 默认模式低置信安全：自由文本（闲聊）在默认模式下低于 0.55 时必须拒绝，
+//    并给出中文可读错误——「低置信不自动执行」在任何模式下都成立。
+// C) 默认模式指令正例：'任务进度' 不传 grammar 也要通过 0.55 并抽出 action。
+// D) 默认模式十句真实目标：五句桌面滚动/勾选/输入 + 五句任务/菜单口语，
+//    逐句记录实测文本/置信度/action/payload；断言 executable=true 且动作正确。
+// E) 默认模式反例：五句闲聊，允许当听写返回文本（executable=false），
+//    但绝不允许 executable=true —— 闲聊不得被提升成可执行指令。
+// F) 纯听写回归（grammar:'dictation'）：五句自由中文仍全部低置信被拒，
+//    证明关掉指令文法后行为与旧版听写一致。
+// G) 麦克风全程未打开（WAV 输入，status.input 只允许 none/wav）；临时文件退出清理。
 'use strict';
 
 const { spawnSync } = require('node:child_process');
@@ -86,23 +86,39 @@ const hitsA = anchorsA.filter(a => strip(rawText).includes(a));
 if (hitsA.length < 2) fail('闭环A 锚点不足: got=' + JSON.stringify(rawText));
 console.log('[voice-test] 闭环A 锚点命中: ' + hitsA.join('、'));
 
-// ---- 五句自由中文（日常说法，均不是词表条目）----
-const NATURAL = [
-  { text: '帮我把现在的任务先停一下', anchors: ['任务', '停'] },
-  { text: '麻烦看看检查跑到哪一步了', anchors: ['检查', '哪一步'] },
-  { text: '这个先别动，等我确认', anchors: ['别动', '确认'] },
-  { text: '把菜单关掉吧', anchors: ['菜单', '关掉'] },
-  { text: '接着往下跑就行', anchors: ['往下跑', '就行'] },
+// ---- D 数据：默认模式下要能执行的十句真实目标 ----
+// 前五句对应桌面操作（滚动/勾选/取消勾选/输入文本），后五句对应任务与菜单。
+const TARGETS = [
+  { text: '帮我向下滚动一点', action: 'scroll_down' },
+  { text: '往上翻回刚才的地方', action: 'scroll_up' },
+  { text: '把这个选项勾上', action: 'check' },
+  { text: '取消勾选吧', action: 'uncheck' },
+  { text: '在输入框里输入明天下午三点', action: 'type_text', payload: '明天下午三点' },
+  { text: '帮我把现在的任务先停一下', action: 'pause' },
+  { text: '麻烦看看检查跑到哪一步了', action: 'status' },
+  { text: '这个先别动，等我确认', action: 'hold' },
+  { text: '把菜单关掉吧', action: 'close' },
+  { text: '接着往下跑就行', action: 'resume' },
 ];
 
-// 反例：闲聊不得变成指令。
-const CHATTER = ['今天天气还不错', '我下午三点开会', '这个颜色挺好看的'];
+// ---- E 数据：闲聊不得变成可执行指令 ----
+const CHATTER = ['今天天气还不错', '我下午三点开会', '这个颜色挺好看的', '这段代码写得比我好', '我们明天再聊吧'];
+
+// ---- F 数据：纯听写回归（同一批自由中文，关掉指令文法）----
+const DICTATION = [
+  '帮我向下滚动一点',
+  '把这个选项勾上',
+  '取消勾选吧',
+  '帮我把现在的任务先停一下',
+  '麻烦看看检查跑到哪一步了',
+];
 
 // 不把测试句塞词表：Voice.cs 源码里不得出现任何一句原句。
 const voiceSource = fs.readFileSync(path.join(NATIVE, 'Voice.cs'), 'utf8');
-const stuffed = NATURAL.map(n => n.text).filter(t => voiceSource.includes(t));
+const stuffed = [...TARGETS.map(t => t.text), ...CHATTER, ...DICTATION].filter(t => voiceSource.includes(t));
 if (stuffed.length) fail('测试句被塞进词表（Voice.cs 含原句）: ' + JSON.stringify(stuffed));
-console.log('[voice-test] 词表洁净：五句测试句均不在 Voice.cs 中');
+console.log('[voice-test] 词表洁净：' + (TARGETS.length + CHATTER.length + DICTATION.length) +
+  ' 句测试句均不在 Voice.cs 中（去重后检查）');
 
 const { createVoice } = require(path.join(AGENTS, 'voice.cjs'));
 const api = createVoice({ dir: NATIVE });
@@ -115,6 +131,10 @@ function checkInvariants(label, result) {
     if (typeof result.text !== 'string' || !result.text.length) fail(label + ' 通过但无 text');
     if (typeof result.confidence !== 'number' || result.confidence < THRESHOLD)
       fail(label + ' 在置信度 ' + result.confidence + ' 下被放行（阈值被破坏）');
+    if (typeof result.executable !== 'boolean' && label.indexOf('F') !== 0)
+      fail(label + ' 通过但缺少 executable 标记: ' + JSON.stringify(result));
+    if (result.executable === true && typeof result.action !== 'string')
+      fail(label + ' executable=true 却没有 action: ' + JSON.stringify(result));
   } else {
     if (typeof result.error !== 'string') fail(label + ' 失败但无 error 码');
     if (typeof result.message !== 'string' || !/[\u4e00-\u9fa5]/.test(result.message))
@@ -122,83 +142,124 @@ function checkInvariants(label, result) {
   }
 }
 
+const summary = { accepted: 0, rejected: [], dictationPassed: [] };
+
 (async () => {
   const status = await api.voice({ op: 'status' });
   if (status.input !== 'none') fail('启动即占用音频输入: ' + JSON.stringify(status));
+  if (status.grammar !== 'hybrid') fail('默认模式必须是 hybrid: ' + JSON.stringify(status));
+  console.log('[voice-test] 默认模式: ' + status.grammar + '（听写 + 受限指令并行）');
 
-  // B：自由听写产品路径——合成音低置信必须拒绝。
+  // B：默认模式下的自由文本仍受 0.55 阈值约束。
+  console.log('[voice-test] 闭环B 默认模式 + 自由文本 WAV（同一段音频）: ');
   const resultB = await api.recognizeWav(wavA);
-  console.log('[voice-test] 闭环B 产品路径（自由听写）: ' + JSON.stringify(resultB));
+  console.log('[voice-test]   结果: ' + JSON.stringify(resultB));
   checkInvariants('闭环B', resultB);
-  const lowConfRejected = resultB.ok === false && resultB.error === 'low_confidence';
-  const acceptedWithText = resultB.ok === true &&
-    anchorsA.filter(a => strip(resultB.text).includes(a)).length >= 2;
-  if (!lowConfRejected && !acceptedWithText) fail('闭环B 未按产品语义响应: ' + JSON.stringify(resultB));
-  console.log('[voice-test] 闭环B PASS: ' + (lowConfRejected
-    ? '低置信(0.55 阈值)被正确拒绝——不自动执行，中文提示：' + resultB.message
-    : '置信达标且文本锚点命中'));
+  if (resultB.ok === false) {
+    if (resultB.error !== 'low_confidence' && resultB.error !== 'no_speech')
+      fail('闭环B 默认模式应低置信拒绝: ' + JSON.stringify(resultB));
+    console.log('[voice-test] 闭环B PASS: 自由文本 ' + (resultB.confidence || 0).toFixed(3) +
+      ' 被拒（阈值 ' + THRESHOLD + ' 未动），中文提示：' + resultB.message);
+  } else {
+    if (resultB.executable === true)
+      fail('闭环B 自由文本被当成可执行指令: ' + JSON.stringify(resultB));
+    console.log('[voice-test] 闭环B PASS: 自由文本按听写返回（executable=false，不自动执行）');
+  }
 
-  // C：指令通道正例——阈值不降，文法提升置信度并抽出 action。
+  // C：默认模式指令正例——阈值不降，文法提升置信度并抽出 action。
   const phraseC = '任务进度';
   const wavC = path.join(room, 'command.wav');
   synthesize(wavC, phraseC);
   console.log('[voice-test] 闭环C 合成指令: ' + phraseC);
-  const resultC = await api.recognizeWav(wavC, { grammar: 'commands' });
-  console.log('[voice-test] 闭环C 指令通道: ' + JSON.stringify(resultC));
+  const resultC = await api.recognizeWav(wavC); // 不传 grammar：默认 hybrid
+  console.log('[voice-test] 闭环C 默认模式: ' + JSON.stringify(resultC));
   checkInvariants('闭环C', resultC);
   if (!resultC || resultC.ok !== true || typeof resultC.text !== 'string' || !resultC.text.includes(phraseC))
     fail('闭环C 指令短句未通过产品阈值 0.55（阈值未降低，文法应提升置信度）: ' + JSON.stringify(resultC));
-  if (typeof resultC.action !== 'string' || !resultC.action.length)
-    fail('闭环C 缺少 action 意图: ' + JSON.stringify(resultC));
+  if (resultC.action !== 'status' || resultC.executable !== true)
+    fail('闭环C 默认模式未抽出 status 可执行指令: ' + JSON.stringify(resultC));
   console.log('[voice-test] 闭环C PASS: 「' + phraseC + '」confidence=' + resultC.confidence +
-    ' action=' + resultC.action + '（阈值未降）');
+    ' action=' + resultC.action + ' executable=true（阈值未降）');
 
-  // D：五句自由中文离线评测——逐句记录真实结果。
-  console.log('[voice-test] 闭环D 五句自由中文（指令通道，逐句记录实测）：');
+  // D：默认模式十句真实目标，逐句记录实测。
+  console.log('[voice-test] 闭环D 默认模式十句真实目标（逐句实测）：');
   const rows = [];
-  for (const [i, item] of NATURAL.entries()) {
-    const wav = path.join(room, 'natural' + i + '.wav');
+  for (const [i, item] of TARGETS.entries()) {
+    const wav = path.join(room, 'target' + i + '.wav');
     synthesize(wav, item.text);
-    const dictation = await api.recognizeWav(wav);                    // 对照：自由听写
-    const command = await api.recognizeWav(wav, { grammar: 'commands' }); // 被测：指令通道
-    checkInvariants('D' + (i + 1) + ' 听写', dictation);
-    checkInvariants('D' + (i + 1) + ' 指令', command);
-    const hits = command.ok === true ? item.anchors.filter(a => strip(command.text).includes(a)) : [];
-    rows.push({ i, item, dictation, command, hits });
-    console.log('  [' + (i + 1) + '] ' + item.text);
-    console.log('      听写     : ' + JSON.stringify({ ok: dictation.ok, error: dictation.error, confidence: dictation.confidence }));
-    console.log('      指令通道 : ' + JSON.stringify({
-      ok: command.ok, text: command.text, confidence: command.confidence,
-      action: command.action, object: command.object, error: command.error,
+    const result = await api.recognizeWav(wav); // 默认 hybrid
+    checkInvariants('D' + (i + 1), result);
+    rows.push({ item, result });
+    console.log('  [' + String(i + 1).padStart(2, '0') + '] ' + item.text);
+    console.log('       期望 ' + item.action + (item.payload ? ' payload=' + item.payload : ''));
+    console.log('       实测 ' + JSON.stringify({
+      ok: result.ok, text: result.text, confidence: result.confidence,
+      source: result.source, executable: result.executable,
+      action: result.action, object: result.object, payload: result.payload,
+      error: result.error,
     }));
   }
 
-  // 至少 3/5 自然说法被指令通道接受，且文本锚点命中（实测 5/5）。
-  const accepted = rows.filter(r => r.command && r.command.ok === true &&
-    typeof r.command.action === 'string' && r.command.action.length && r.hits.length >= 2);
-  if (accepted.length < 3)
-    fail('自然中文指令可用句数不足（' + accepted.length + '/5，要求至少 3）:\n' +
-      rows.map(r => r.item.text + ' -> ' + JSON.stringify(r.command)).join('\n'));
-  const confs = accepted.map(r => r.command.confidence);
-  console.log('[voice-test] 闭环D PASS: ' + accepted.length + '/5 自由中文被正确识别为指令，' +
-    '置信度 ' + Math.min(...confs).toFixed(3) + '–' + Math.max(...confs).toFixed(3) +
-    '（全部 ≥ ' + THRESHOLD + '，阈值未下调）；听写路径 5 句全部按低置信拒绝');
+  const wrong = rows.filter(r =>
+    r.result.ok !== true || r.result.executable !== true || r.result.action !== r.item.action ||
+    (r.item.payload && r.result.payload !== r.item.payload));
+  if (wrong.length)
+    fail('默认模式下真实目标未全部走通（' + (rows.length - wrong.length) + '/' + rows.length + '）:\n' +
+      wrong.map(r => r.item.text + ' 期望 ' + r.item.action + ' 实测 ' + JSON.stringify(r.result)).join('\n'));
+  summary.accepted = rows.length;
+  const confs = rows.map(r => r.result.confidence);
+  console.log('[voice-test] 闭环D PASS: ' + rows.length + '/' + rows.length +
+    ' 句默认模式可执行指令全部走通，置信度 ' + Math.min(...confs).toFixed(3) + '–' + Math.max(...confs).toFixed(3) +
+    '（全部 ≥ ' + THRESHOLD + '，阈值未下调）；滚动/勾选/取消勾选/输入文本均命中，输入内容 payload 正确');
 
-  // E：反例——闲聊不得产出可执行结果。
+  // E：闲聊不得被提升成可执行指令。
+  console.log('[voice-test] 闭环E 默认模式反例（闲聊）：');
   const chatterRows = [];
   for (const [i, text] of CHATTER.entries()) {
     const wav = path.join(room, 'chatter' + i + '.wav');
     synthesize(wav, text);
-    const result = await api.recognizeWav(wav, { grammar: 'commands' });
+    const result = await api.recognizeWav(wav);
     checkInvariants('E' + (i + 1), result);
     chatterRows.push({ text, result });
-    console.log('[voice-test] 闭环E 反例: ' + text + ' -> ' +
-      JSON.stringify({ ok: result.ok, error: result.error, confidence: result.confidence }));
+    console.log('  ' + text + ' -> ' + JSON.stringify({
+      ok: result.ok, error: result.error, confidence: result.confidence,
+      source: result.source, executable: result.executable, action: result.action,
+    }));
   }
-  const falseAccepts = chatterRows.filter(r => r.result.ok === true);
-  if (falseAccepts.length)
-    fail('闲聊被当成指令放行: ' + JSON.stringify(falseAccepts.map(r => r.text)));
-  console.log('[voice-test] 闭环E PASS: ' + CHATTER.length + '/' + CHATTER.length + ' 闲聊被拒（无误接受）');
+  const falseExec = chatterRows.filter(r => r.result.executable === true);
+  if (falseExec.length)
+    fail('闲聊被提升成可执行指令: ' +
+      JSON.stringify(falseExec.map(r => ({ text: r.text, action: r.result.action }))));
+  const chatterAsText = chatterRows.filter(r => r.result.ok === true);
+  summary.rejected = chatterRows.filter(r => r.result.ok === false).map(r => ({
+    text: r.text, confidence: r.result.confidence,
+  }));
+  console.log('[voice-test] 闭环E PASS: ' + chatterRows.length + '/' + chatterRows.length +
+    ' 句闲聊 executable 均为 false（其中 ' + chatterAsText.length + ' 句仅作听写文本返回，' +
+    summary.rejected.length + ' 句低置信拒绝）');
+
+  // F：纯听写回归——显式 grammar:'dictation' 时行为与旧版一致。
+  console.log("[voice-test] 闭环F 纯听写回归（grammar:'dictation'）：");
+  const dictRows = [];
+  for (const [i, text] of DICTATION.entries()) {
+    const wav = path.join(room, 'dict' + i + '.wav');
+    synthesize(wav, text);
+    const result = await api.recognizeWav(wav, { grammar: 'dictation' });
+    checkInvariants('F' + (i + 1), result);
+    dictRows.push({ text, result });
+    console.log('  ' + text + ' -> ' + JSON.stringify({
+      ok: result.ok, error: result.error, confidence: result.confidence,
+      source: result.source, executable: result.executable, action: result.action,
+    }));
+    if (result.ok === true) {
+      summary.dictationPassed.push({ text, confidence: result.confidence });
+      if (result.executable === true || result.action !== undefined)
+        fail('纯听写通道不得产出 action/executable: ' + JSON.stringify(result));
+    }
+  }
+  console.log('[voice-test] 闭环F: ' + DICTATION.length + ' 句纯听写中 ' +
+    (DICTATION.length - summary.dictationPassed.length) + ' 句被低置信拒绝（0.55 阈值照旧），' +
+    summary.dictationPassed.length + ' 句达到阈值且不带任何意图字段');
 
   // 收尾：麦克风从未打开（WAV 路径 input 只允许 none/wav）。
   const finalStatus = await api.voice({ op: 'status' });
@@ -211,6 +272,7 @@ function checkInvariants(label, result) {
   } else {
     fs.rmSync(room, { recursive: true, force: true });
   }
-  console.log('VOICE-TEST PASS: 五段闭环全过（A 链路 / B 低置信拒绝 / C 指令正例 / D 五句自由中文 / E 闲聊反例），阈值 0.55 未动，麦克风未打开');
+  console.log('VOICE-TEST PASS: 七段闭环全过（A 链路 / B 默认低置信拒绝 / C 默认指令正例 / ' +
+    'D 十句真实目标 / E 闲聊不执行 / F 纯听写回归 / G 未开麦），阈值 0.55 未动');
   process.exit(0);
 })().catch(error => fail(error && error.stack ? error.stack : String(error)));

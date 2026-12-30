@@ -231,8 +231,12 @@ namespace NeralVoice
             // 输入通道：none | null | mic | wav。产品语义要求"麦克风只在显式 start
             // 且 mic 未禁用时打开"，状态里暴露出来便于测试断言从未开麦。
             public string InputMode = "none";
-            // 当前会话使用的文法名（commands=自然指令文法；null=自由听写）。
+            // 当前会话的有效模式：hybrid（听写+指令，默认）| commands | dictation。
             public string Grammar;
+            // 识别结果来自哪条文法（commands=受限指令，dictation=自由听写）。
+            public string SourceGrammar;
+            // 指令参数（如输入文本内容），来自文法里的 AppendDictation 语义。
+            public string Payload;
 
             public void StopListen()
             {
@@ -276,6 +280,8 @@ namespace NeralVoice
                         state.RecognizedText = e.Result.Text;
                         state.Confidence = e.Result.Confidence;
                         state.GotResult = true;
+                        state.SourceGrammar = e.Result.Grammar == null ? null : e.Result.Grammar.Name;
+                        state.Payload = SemanticOf(e.Result, "payload");
                     }
                 }
                 finally { state.Listening = false; state.ResultArrived.Set(); }
@@ -361,6 +367,8 @@ namespace NeralVoice
                 state.RecognizedText = null;
                 state.Confidence = 0;
                 state.GotResult = false;
+                state.SourceGrammar = null;
+                state.Payload = null;
                 // mic:false 为禁麦模式：不设音频输入、不启动识别，仅进入
                 // listening 状态机（finish 将返回 no_speech，cancel 正常）。
                 // 自动化测试验证 start/cancel/finish 生命周期，绝不打开麦克风
@@ -368,11 +376,13 @@ namespace NeralVoice
                 object micObj;
                 bool mic = !request.TryGetValue("mic", out micObj) || !(micObj is bool) || (bool)micObj;
                 // 文法先于采集就绪：mic 路径若先 RecognizeAsync 再载文法，会漏掉开头的话。
-                // grammar:'commands' = 自然指令文法（受限，置信度高）；未传则自由听写。
+                // 默认 hybrid（听写 + 受限指令并行）；显式 grammar:'commands'
+                // 为纯指令通道，grammar:'dictation' 为纯听写回归。
                 object grammarObj;
-                string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
-                state.Grammar = grammarName;
-                if (grammarName == "commands") LoadCommandsGrammar(state.Engine, true);
+                string requested = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
+                string mode = NormalizeMode(requested);
+                state.Grammar = mode;
+                ApplyGrammar(state.Engine, mode);
                 if (mic)
                 {
                     // 引擎若由 BuildEngine(true) 创建，输入已是默认麦克风；避免重复设置。
@@ -418,7 +428,8 @@ namespace NeralVoice
                 // 低置信：不产出可执行结果，返回中文可读错误（含听到的文字，便于改字）。
                 if (state.Confidence < MinConfidence)
                     return Fail("low_confidence", state.RecognizedText, state.Confidence);
-                return Accepted(state.RecognizedText, state.Confidence, state.Grammar == "commands");
+                return Accepted(state.RecognizedText, state.Confidence,
+                    state.Grammar == null ? "hybrid" : state.Grammar, state.SourceGrammar, state.Payload);
             }
 
             if (op == "cancel")
@@ -434,7 +445,8 @@ namespace NeralVoice
             if (op == "status")
             {
                 return JsonObject("ok", "true", "listening", state.Listening ? "true" : "false",
-                    "input", JsonString(state.InputMode));
+                    "input", JsonString(state.InputMode),
+                    "grammar", JsonString(state.Grammar == null ? "hybrid" : state.Grammar));
             }
 
             if (op == "recognize")
@@ -448,11 +460,11 @@ namespace NeralVoice
                 VoiceState wavState = BuildEngine(false);
                 try
                 {
-                    // grammar:'commands' 自然指令文法（与麦克风路径同一套文法）。
+                    // 默认 hybrid（听写 + 受限指令并行）；'commands' / 'dictation' 可显式指定。
                     object grammarObj;
-                    string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
-                    bool commandMode = grammarName == "commands";
-                    if (commandMode) LoadCommandsGrammar(wavState.Engine, true);
+                    string requested = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
+                    string mode = NormalizeMode(requested);
+                    ApplyGrammar(wavState.Engine, mode);
                     wavState.InputMode = "wav";
                     wavState.Engine.SetInputToWaveFile(wav);
                     // 同步识别：带总超时（WAV 不会有实时拖长）。
@@ -461,7 +473,9 @@ namespace NeralVoice
                         return Fail("no_speech", null, 0);
                     if (result.Confidence < MinConfidence)
                         return Fail("low_confidence", result.Text, result.Confidence);
-                    return Accepted(result.Text, result.Confidence, commandMode);
+                    return Accepted(result.Text, result.Confidence, mode,
+                        result.Grammar == null ? null : result.Grammar.Name,
+                        SemanticOf(result, "payload"));
                 }
                 finally
                 {
@@ -472,38 +486,126 @@ namespace NeralVoice
             return "{\"ok\":false,\"error\":\"op_unknown\"}";
         }
 
-        // 自然指令文法：把"指令"拆成 前导词/对象/副词/动作/尾词 的组合路径，
-        // 覆盖日常口语里"先做某事 / 别做某事 / 看一眼状态"这类说法，
-        // 而不是把整句写进词表。受语文法把候选空间压小，置信度显著高于自由听写，
+        // 文法加载：默认 hybrid = 自由听写 + 受限指令文法并行（同一个引擎里两条
+        // 文法竞争，最高置信的候选胜出）。听写保留任意文本能力，指令文法则把
+        // 「桌面操作」这类短句的候选空间压小、置信度拉到阈值以上。
         // 产品阈值 MinConfidence 保持不变（绝不因词表而降低）。
+        // grammar:'commands' 只留受限指令文法（严格通道）；
+        // grammar:'dictation' 只留听写（纯听写回归路径）。
+        private static string NormalizeMode(string requested)
+        {
+            if (requested == "commands") return "commands";
+            if (requested == "dictation") return "dictation";
+            return "hybrid";
+        }
+
+        private static void RemoveGrammar(SpeechRecognitionEngine engine, string name)
+        {
+            foreach (Grammar grammar in engine.Grammars)
+            {
+                if (grammar != null && grammar.Name == name)
+                {
+                    try { engine.UnloadGrammar(grammar); } catch { }
+                    return;
+                }
+            }
+        }
+
+        private static void ApplyGrammar(SpeechRecognitionEngine engine, string mode)
+        {
+            if (mode == "dictation")
+            {
+                RemoveGrammar(engine, "commands");
+                bool hasDictation = false;
+                foreach (Grammar grammar in engine.Grammars)
+                    if (grammar != null && grammar.Name == "dictation") hasDictation = true;
+                if (!hasDictation)
+                {
+                    var dictation = new DictationGrammar();
+                    dictation.Name = "dictation";
+                    engine.LoadGrammar(dictation);
+                }
+                return;
+            }
+            if (mode == "commands")
+            {
+                try { engine.UnloadAllGrammars(); } catch { }
+                LoadCommandsGrammar(engine);
+                return;
+            }
+            // hybrid：听写在则复用，不在则补；指令文法每次重建，避免重复加载。
+            bool hasDictationHybrid = false;
+            foreach (Grammar grammar in engine.Grammars)
+                if (grammar != null && grammar.Name == "dictation") hasDictationHybrid = true;
+            if (!hasDictationHybrid)
+            {
+                var dictation = new DictationGrammar();
+                dictation.Name = "dictation";
+                engine.LoadGrammar(dictation);
+            }
+            RemoveGrammar(engine, "commands");
+            LoadCommandsGrammar(engine);
+        }
+
+        // 语义取值：AppendDictation("payload") 的自由内容（没有则为 null）。
+        private static string SemanticOf(RecognitionResult result, string key)
+        {
+            try
+            {
+                if (result == null || result.Semantics == null) return null;
+                if (!result.Semantics.ContainsKey(key)) return null;
+                object value = result.Semantics[key].Value;
+                return value as string;
+            }
+            catch { return null; }
+        }
+
+        // 自然指令文法：把"指令"拆成 前导词/对象/副词/动作/尾词 的组合路径，
+        // 覆盖日常口语里"先做某事 / 别做某事 / 看一眼状态 / 滚动一下 / 勾选 / 输入"
+        // 这类说法，而不是把整句写进词表。受语文法把候选空间压小，置信度显著
+        // 高于自由听写，产品阈值 MinConfidence 保持不变（绝不因词表而降低）。
         // 词表只含通用词（动作、对象、语气词），不含任何具体测试句。
-        private static void LoadCommandsGrammar(SpeechRecognitionEngine engine, bool replaceDictation)
+        private static void LoadCommandsGrammar(SpeechRecognitionEngine engine)
         {
             CultureInfo zh = engine.RecognizerInfo.Culture;
 
             var lead = new Choices(new string[]
             {
-                "请", "麻烦", "帮我", "帮我把", "把", "给我", "能不能", "你", "那个"
+                "请", "麻烦", "帮我", "帮我把", "把", "给我", "能不能", "你", "那个", "在"
             });
             var obj = new Choices(new string[]
             {
                 "任务", "检查", "进度", "菜单", "会话", "窗口", "全部", "这个", "那个",
-                "现在的任务", "当前任务", "正在跑的任务", "现在的检查", "这个东西"
+                "现在的任务", "当前任务", "正在跑的任务", "现在的检查", "这个东西",
+                "页面", "屏幕", "列表", "列表页", "表单", "表格", "对话框", "按钮",
+                "复选框", "勾选框", "选项", "输入框", "搜索框", "文本框",
+                "输入框里", "搜索框里", "文本框里", "框",
+                "这个选项", "那个选项", "这个按钮", "这个复选框", "这个勾选框",
+                "这个框", "这个页面", "这个列表"
             });
             var adv = new Choices(new string[]
             {
-                "先", "快", "马上", "赶紧", "再", "别", "不要", "稍微", "都", "接着"
+                "先", "快", "马上", "赶紧", "再", "别", "不要", "稍微", "都", "接着",
+                "往下", "往上", "向左", "向右", "直接"
             });
             var verb = new Choices(new string[]
             {
                 "停", "停下", "停止", "暂停", "开始", "启动", "跑", "继续", "接着跑",
                 "往下跑", "打开", "关闭", "关掉", "关", "看看", "看一下", "查看",
-                "确认", "确定", "取消", "返回", "重来", "动", "碰", "改", "执行"
+                "确认", "确定", "取消", "返回", "重来", "动", "碰", "改", "执行",
+                "滚动", "向下滚", "向下滚动", "往下滚", "往下翻", "向下翻",
+                "向上滚", "向上滚动", "往上滚", "往上翻", "向上翻", "滚到底", "翻页",
+                "勾选", "勾上", "选中", "打勾", "点选",
+                "取消勾选", "取消选中", "去掉勾选",
+                "输入", "填入", "打字"
             });
             var tail = new Choices(new string[]
             {
                 "一下", "吧", "呢", "了", "就行", "好吗", "谢谢", "啊",
-                "到哪一步了", "到哪了", "怎么样了", "等我确认", "可以吗", "就行吧", "谢谢啊"
+                "到哪一步了", "到哪了", "怎么样了", "等我确认", "可以吗", "就行吧", "谢谢啊",
+                "跑到哪一步了", "跑到哪了", "做到哪了", "进行到哪了", "做到哪一步了",
+                "一点", "一点点", "一点吧", "三行", "一屏",
+                "回刚才的地方", "到刚才的地方", "回刚才的位置", "到底", "回去"
             });
             var status = new Choices(new string[]
             {
@@ -539,27 +641,36 @@ namespace NeralVoice
             d.Culture = zh;
             d.Append(status);
 
+            // E 输入文本：[lead][obj][adv]{0,2} 输入 AppendDictation(payload) [tail]
+            //    输入内容不可能穷举，因此这一段用听写承接，再经语义键取回原文。
+            var typeVerb = new Choices(new string[] { "输入", "填入", "打字" });
+            var e = new GrammarBuilder();
+            e.Culture = zh;
+            e.Append(lead, 0, 1);
+            e.Append(obj, 0, 1);
+            e.Append(adv, 0, 2);
+            e.Append(typeVerb);
+            e.AppendDictation("payload");
+            e.Append(tail, 0, 1);
+
             var top = new Choices();
             top.Add(a);
             top.Add(b);
             top.Add(c);
             top.Add(d);
+            top.Add(e);
             var root = new GrammarBuilder();
             root.Culture = zh;
             root.Append(top);
 
             var grammar = new Grammar(root);
             grammar.Name = "commands";
-            if (replaceDictation)
-            {
-                // 指令通道：卸载听写，只保留受语文法（候选空间小 → 置信度高）。
-                try { engine.UnloadAllGrammars(); } catch { }
-            }
             engine.LoadGrammar(grammar);
         }
 
         // 意图抽取：在通过阈值的文本上做确定性匹配（不改置信度，仅用于回报，
-        // 供宿主做「预览 → 授权」；命中不到动作就拒绝，避免把闲聊当指令）。
+        // 供宿主做「预览 → 授权」；纯指令通道命中不到动作就拒绝，避免把闲聊
+        // 当指令；混合通道只是把 executable 标成 false，文本仍可当听写使用）。
         private static readonly string[,] Actions = new string[,]
         {
             { "取消", "cancel" }, { "算了", "cancel" }, { "不用了", "cancel" },
@@ -574,12 +685,26 @@ namespace NeralVoice
             { "打开", "open" }, { "关闭", "close" }, { "关掉", "close" },
             { "到哪一步", "status" }, { "到哪了", "status" }, { "进度", "status" },
             { "状态", "status" }, { "查看", "status" }, { "看看", "status" }, { "看一下", "status" },
-            { "返回", "back" }, { "退回去", "back" }
+            { "返回", "back" }, { "退回去", "back" },
+            // 桌面操控：滚动 / 勾选 / 输入文本
+            { "向下滚动", "scroll_down" }, { "往下滚动", "scroll_down" }, { "向下滚", "scroll_down" },
+            { "往下滚", "scroll_down" }, { "往下翻", "scroll_down" }, { "向下翻", "scroll_down" },
+            { "滚到底", "scroll_down" }, { "滚动", "scroll_down" }, { "翻页", "scroll_down" },
+            { "向上滚动", "scroll_up" }, { "向上滚", "scroll_up" }, { "往上滚", "scroll_up" },
+            { "往上翻", "scroll_up" }, { "向上翻", "scroll_up" },
+            { "取消勾选", "uncheck" }, { "取消选中", "uncheck" }, { "去掉勾选", "uncheck" },
+            { "勾选", "check" }, { "勾上", "check" }, { "打勾", "check" },
+            { "选中", "check" }, { "点选", "check" },
+            { "输入文字", "type_text" }, { "填入", "type_text" },
+            { "输入", "type_text" }, { "打字", "type_text" }
         };
 
         private static readonly string[] Objects =
         {
             "现在的任务", "当前任务", "正在跑的任务", "现在的检查",
+            "输入框里", "搜索框里", "文本框里", "输入框", "搜索框", "文本框",
+            "复选框", "勾选框", "对话框", "列表页", "列表", "表单", "表格", "滚动条",
+            "选项", "页面", "屏幕", "按钮", "框",
             "任务", "检查", "进度", "菜单", "会话", "窗口", "全部"
         };
 
@@ -591,10 +716,39 @@ namespace NeralVoice
             return sb.ToString();
         }
 
-        private static string IntentOf(string text, out string objectName)
+        // 输入内容：优先用文法语义（AppendDictation 取回的原文），
+        // 否则把动作词之后的文本当内容，去掉"里/里面/输入/文字"这类连接词。
+        private static string PayloadAfter(string flat, int verbIndex, int verbLength, string semantic)
+        {
+            string rest = !string.IsNullOrEmpty(semantic)
+                ? semantic.Trim()
+                : (verbIndex < 0 ? null : flat.Substring(verbIndex + verbLength).Trim());
+            if (rest == null) return null;
+            var fillers = new string[]
+            {
+                "输入文字", "内容", "文字", "里面", "里", "框里", "输入", "填入", "打字", "一下", "的"
+            };
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                foreach (string filler in fillers)
+                {
+                    if (rest.StartsWith(filler, StringComparison.Ordinal))
+                    {
+                        rest = rest.Substring(filler.Length).Trim();
+                        changed = true;
+                    }
+                }
+            }
+            return rest.Length == 0 ? null : rest;
+        }
+
+        private static string IntentOf(string text, out string objectName, out string payload, string semanticPayload)
         {
             string flat = Strip(text);
             objectName = null;
+            payload = null;
             foreach (string candidate in Objects)
             {
                 if (flat.IndexOf(candidate, StringComparison.Ordinal) >= 0) { objectName = candidate; break; }
@@ -602,6 +756,7 @@ namespace NeralVoice
             int bestIndex = -1;
             int bestLength = 0;
             string bestIntent = null;
+            string bestWord = null;
             for (int i = 0; i < Actions.GetLength(0); i++)
             {
                 string word = Actions[i, 0];
@@ -612,22 +767,31 @@ namespace NeralVoice
                     bestIndex = index;
                     bestLength = word.Length;
                     bestIntent = Actions[i, 1];
+                    bestWord = word;
                 }
             }
+            if (bestIntent == "type_text")
+                payload = PayloadAfter(flat, bestIndex, bestLength, semanticPayload);
             return bestIntent;
         }
 
-        // 通过阈值的结果：text/confidence 保持原形状（兼容日常语音调用），
-        // 指令通道额外给 action/object 供宿主预览授权；抽不出动作则拒绝。
-        private static string Accepted(string text, double confidence, bool commandMode)
+        // 通过阈值的结果：text/confidence 保持原形状（兼容日常语音调用）。
+        // - dictation（显式纯听写回归）：只给文本，不带任何意图。
+        // - commands（严格指令通道）：必须抽出动作，否则 unmatched_command。
+        // - hybrid（默认）：文本可用，抽出动作才 executable=true；
+        //   抽不出动作 executable=false，宿主不得执行——闲聊不会被提升成指令。
+        private static string Accepted(string text, double confidence, string mode, string sourceGrammar, string semanticPayload)
         {
-            if (!commandMode)
+            if (mode == "dictation")
                 return JsonObject("ok", "true", "text", JsonString(text),
-                    "confidence", JsonNumber(confidence));
+                    "confidence", JsonNumber(confidence),
+                    "source", JsonString("dictation"));
 
             string objectName;
-            string action = IntentOf(text, out objectName);
-            if (action == null)
+            string payload;
+            string action = IntentOf(text, out objectName, out payload, semanticPayload);
+
+            if (mode == "commands" && action == null)
                 return Fail("unmatched_command", text, confidence);
 
             var parts = new List<string>
@@ -635,10 +799,12 @@ namespace NeralVoice
                 JsonString("ok") + ":true",
                 JsonString("text") + ":" + JsonString(text),
                 JsonString("confidence") + ":" + JsonNumber(confidence),
-                JsonString("action") + ":" + JsonString(action),
+                JsonString("source") + ":" + JsonString(sourceGrammar == "commands" ? "commands" : "dictation"),
+                JsonString("executable") + ":" + (action == null ? "false" : "true"),
             };
-            if (objectName != null)
-                parts.Add(JsonString("object") + ":" + JsonString(objectName));
+            if (action != null) parts.Add(JsonString("action") + ":" + JsonString(action));
+            if (action != null && objectName != null) parts.Add(JsonString("object") + ":" + JsonString(objectName));
+            if (action != null && payload != null) parts.Add(JsonString("payload") + ":" + JsonString(payload));
             return "{" + string.Join(",", parts.ToArray()) + "}";
         }
     }
