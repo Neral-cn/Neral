@@ -1,3 +1,4 @@
+import { swarmReviewRoutes } from './swarm-review-routes.mjs';
 // Neral 正式自托管 Web 入口：同一 HTTPS 端口提供静态页面与 /api/v1。
 // 与 mock 预览隔离：没有演示账号、没有项目种子、没有本机工作区/插件接口。
 // 模型配置按账号加密保存，模型调用由每个账号自己的 API 配置发起。
@@ -16,6 +17,8 @@ import { documentSummary, extractChatActions, requestsDocument, resolveChatDocum
 import { companionSystem } from '../companion.mjs';
 import { workspaceDocumentBytes } from '../workspace-document.mjs';
 import { createUsage } from './usage.mjs';
+import { createSwarmPolicy } from './swarm-policy.mjs';
+import { createSwarmRuns } from './swarm-runs.mjs';
 import { createWorkspace, editable } from './workspace.mjs';
 import { Database, getMeta } from './db.mjs';
 import { Store, taskView, versionView, jobView, profileOf, taskFromRow } from './store.mjs';
@@ -238,6 +241,21 @@ export function createSelfHostedServer(config = loadConfig()) {
   fs.mkdirSync(config.uploadsDir, { recursive: true });
   const db = new Database(config.dbFile);
   const store = new Store(db, config);
+  const swarmPolicy = createSwarmPolicy({ db, store });
+  const swarmRuns = createSwarmRuns(db, swarmPolicy);
+  const swarmShutdown = new AbortController();
+  const pendingRuns = new Set();
+  async function launchSwarm(method, request, options) {
+    // Web-only deployments may not include the Harness scheduler.
+    const runner = await import('./swarm-runner.mjs');
+    if (swarmShutdown.signal.aborted) throw new Error('服务已停止');
+    const pending = runner[method](swarmPolicy, request, options, {
+      save: swarmRuns.save, resume: swarmRuns.resume, shutdown: swarmShutdown.signal,
+    });
+    pendingRuns.add(pending);
+    try { return await pending; }
+    finally { pendingRuns.delete(pending); }
+  }
   // Earlier releases could create only the first account without an invitation.
   if (config.networkInstance) db.run("INSERT OR IGNORE INTO meta(key,value) SELECT 'host_admin_id',id FROM users ORDER BY rowid LIMIT 1");
   const usage = createUsage(db);
@@ -1036,6 +1054,39 @@ export function createSelfHostedServer(config = loadConfig()) {
     async listProjectAgents(ctx) {
       const { project } = projectFor(ctx.user, ctx.params[0]);
       return { status: 200, body: { items: store.agentsInProject(project.id) } };
+    },
+
+    async listSwarmExperts(ctx) {
+      const { project, member } = projectFor(ctx.user, ctx.params[0]);
+      const items = swarmPolicy.list(project.id, ctx.user.id);
+      return { status: 200, body: { items, user_id: ctx.user.id, can_start: false, can_view_runs: member.role === 'manager', can_review_expansions: member.role === 'manager' } };
+    },
+
+    async listSwarmRuns(ctx) {
+      const { project } = projectFor(ctx.user, ctx.params[0]);
+      requireManager(ctx.user, project);
+      return { status: 200, body: { items: swarmRuns.list(project.id, ctx.user.id) } };
+    },
+
+    async getSwarmRun(ctx) {
+      const { project } = projectFor(ctx.user, ctx.params[0]);
+      requireManager(ctx.user, project);
+      const run = swarmRuns.get(project.id, ctx.user.id, ctx.params[1]);
+      if (!run) fail(404, 'NOT_FOUND', '运行记录不存在或无权访问');
+      return { status: 200, body: run };
+    },
+
+    async saveSwarmExpert(ctx) {
+      const { project } = projectFor(ctx.user, ctx.params[0]);
+      return ctx.write(() => {
+        try {
+          const body = swarmPolicy.save(project.id, ctx.user.id, ctx.params[1], ctx.body);
+          return { status: 200, body };
+        } catch (error) {
+          if ([403, 404, 422].includes(error.status)) fail(error.status, error.code, error.message);
+          throw error;
+        }
+      });
     },
 
     async getRuntime(ctx) {
@@ -1854,6 +1905,7 @@ export function createSelfHostedServer(config = loadConfig()) {
   };
 
   const routes = [
+    ...swarmReviewRoutes({ swarmRuns, swarmPolicy, projectFor, requireManager, fail }),
     { method: 'POST', pattern: /^\/auth\/login$/, handler: handlers.login, public: true, body: 'json' },
     { method: 'POST', pattern: /^\/auth\/register$/, handler: handlers.register, public: true, body: 'json' },
     { method: 'POST', pattern: /^\/auth\/logout$/, handler: handlers.logout, idem: false },
@@ -1868,6 +1920,10 @@ export function createSelfHostedServer(config = loadConfig()) {
     { method: 'GET', pattern: /^\/projects\/([^/]+)\/members$/, handler: handlers.listMembers },
     { method: 'DELETE', pattern: /^\/projects\/([^/]+)\/members\/([^/]+)$/, handler: handlers.removeMember, replayRole: 'manager' },
     { method: 'GET', pattern: /^\/projects\/([^/]+)\/agents$/, handler: handlers.listProjectAgents },
+    { method: 'GET', pattern: /^\/projects\/([^/]+)\/swarm\/agents$/, handler: handlers.listSwarmExperts },
+    { method: 'GET', pattern: /^\/projects\/([^/]+)\/swarm\/runs$/, handler: handlers.listSwarmRuns },
+    { method: 'GET', pattern: /^\/projects\/([^/]+)\/swarm\/runs\/([^/]+)$/, handler: handlers.getSwarmRun },
+    { method: 'PUT', pattern: /^\/projects\/([^/]+)\/swarm\/agents\/([^/]+)$/, handler: handlers.saveSwarmExpert, body: 'json' },
     { method: 'GET', pattern: /^\/projects\/([^/]+)\/runtime$/, handler: handlers.getRuntime },
     { method: 'PUT', pattern: /^\/projects\/([^/]+)\/runtime$/, handler: handlers.putRuntime, body: 'json', replayRole: 'manager' },
     { method: 'GET', pattern: /^\/projects\/([^/]+)\/plan$/, handler: handlers.getPlan },
@@ -2122,12 +2178,15 @@ export function createSelfHostedServer(config = loadConfig()) {
     db,
     config,
     distRoot,
+    runSwarm: (request, options) => launchSwarm('runSwarm', request, options),
+    resumeSwarm: (request, options) => launchSwarm('resumeSwarm', request, options),
     isHostAdmin(raw) {
       if (!raw) return false;
       const session = store.sessionByDigest(digestToken(raw));
       return Boolean(session && !session.disabled_at && session.user_id===getMeta(db,'host_admin_id'));
     },
-    start() {
+    async start() {
+      await swarmRuns.recover();
       return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(config.port, config.host, () => {
@@ -2136,7 +2195,9 @@ export function createSelfHostedServer(config = loadConfig()) {
         });
       });
     },
-    stop() {
+    async stop() {
+      swarmShutdown.abort();
+      await Promise.allSettled(pendingRuns);
       return new Promise((resolve) => {
         closeSubscribers(() => true, { type: 'server.stopping', at: iso(store.now()) });
         if (!server.listening) {

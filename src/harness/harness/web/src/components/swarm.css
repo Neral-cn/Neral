@@ -1,0 +1,143 @@
+.swarm-history article {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+
+.swarm-history article p {
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+
+.swarm-history article button {
+  color: var(--swarm-accent);
+  text-align: start;
+}
+
+dialog.swarm-panel {
+  --swarm-accent: #315c49;
+  --swarm-surface: #fffdf7a6;
+  margin: auto 0 auto auto;
+  width: min(660px, calc(100vw - 24px));
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100%;
+  border: 0;
+  border-inline-start: 1px solid var(--line);
+  border-radius: 18px 0 0 18px;
+  padding: clamp(18px, 4vw, 36px);
+  overscroll-behavior: contain;
+  font-family: var(--sans);
+}
+
+.swarm-panel .dlg-head {
+  margin-bottom: 0;
+}
+
+.swarm-panel .dlg-head h2 {
+  font: 500 36px/1.15 var(--serif);
+}
+
+.swarm-panel .swarm-project {
+  color: var(--muted);
+  font-size: 14px;
+  margin: 5px 0 20px;
+  overflow-wrap: anywhere;
+}
+
+.swarm-body .hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.swarm-body :is(input, select, textarea) {
+  margin-top: 5px;
+}
+
+.swarm-notice {
+  border: 1px solid #c5d0c4;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #e9efe6;
+  color: #284537;
+  overflow-wrap: anywhere;
+}
+
+.swarm-fieldset {
+  min-width: 0;
+  padding: 10px 13px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin: 18px 0 0;
+  background: var(--swarm-surface);
+}
+
+.swarm-fieldset legend {
+  padding: 0 6px;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.swarm-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  line-height: 1.5;
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.swarm-body .swarm-choice input[type="checkbox"] {
+  flex: 0 0 16px;
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 3px 0 0;
+  accent-color: var(--swarm-accent);
+}
+
+.swarm-permissions {
+  max-height: 250px;
+  overflow: auto;
+  padding: 4px 5px 0;
+  scrollbar-gutter: stable;
+}
+
+.swarm-register {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.swarm-register label {
+  margin: 0;
+}
+
+.swarm-permission {
+  border-top: 1px solid var(--faint);
+  padding: 8px 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.swarm-permission strong {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.swarm-permission .swarm-choice {
+  font-size: 13px;
+}
+
+.swarm-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.swarm-limits input {
+  width: 100%;
+  min-width: 0;
+}

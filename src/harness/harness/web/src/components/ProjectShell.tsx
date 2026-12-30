@@ -1,5 +1,5 @@
 import { tr } from '../lib/language';
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { download, isMock, isSelfHosted } from '../api/client';
 import { FILE_DATES, inFileDateRange, matchesFileName } from '../lib/files';
 import type { FileVersion, Task } from '../api/types';
@@ -9,6 +9,7 @@ import { stageIntake, stageLink, useIntake } from '../lib/stage';
 import { errorMessage, useSession } from '../state/session';
 import { useProject } from '../state/project';
 import { Avatar, useToast } from './ui';
+import { SwarmPanel } from './SwarmPanel';
 import { TaskGraph } from '../features/task-graph/TaskGraph';
 import { fly, pop, shake, collapse as fxCollapse, expand as fxExpand, reduce, rollTo } from '../lib/fx';
 
@@ -136,6 +137,7 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
   const [attached, setAttached] = useState<string[]>([]);
   const [entering, setEntering] = useState(true);
   const [techOpen, setTechOpen] = useState(false);
+  const [swarmOpen, setSwarmOpen] = useState(false);
   // 页签切换会重新挂载本组件；只在本次会话第一次进入项目时播放入场动画。
   // 用 layout effect 在绘制前撤掉动画，避免重挂载时闪一下位移。
   useLayoutEffect(() => {
@@ -211,10 +213,13 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
             <h1 className="wb-project-title" title={data.project.goal}>{data.project.name}</h1>
             <nav className="wb-nav" aria-label="项目视图">
               {TABS.map(([key, label, suffix]) => key === 'agents' ? (
-                window.neralDesktop && <button type="button" key={key} onClick={openAgents}
-                  title={tr('在新窗口打开 · Ctrl + Shift + J', 'Open in a new window · Ctrl + Shift + J')}>
-                  {tr(label, 'Agent workspace')}
-                </button>
+                <Fragment key={key}>
+                  {window.neralDesktop && <button type="button" onClick={openAgents}
+                    title={tr('在新窗口打开 · Ctrl + Shift + J', 'Open in a new window · Ctrl + Shift + J')}>
+                    {tr(label, 'Agent workspace')}
+                  </button>}
+                  {isSelfHosted && <button type="button" aria-haspopup="dialog" onClick={() => setSwarmOpen(true)}>Swarm</button>}
+                </Fragment>
               ) : (
                 <Link key={key} to={base + suffix} className={tab === key ? 'on' : undefined} aria-current={tab === key ? 'page' : undefined}>{tr(label, {overview:'Workspace',tasks:'Tasks',plan:'Plan',files:'Files',team:'Team',events:'Activity'}[key])}</Link>
               ))}
@@ -245,6 +250,8 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
           </div>
         </div>
       </div>
+      {isSelfHosted && swarmOpen && <SwarmPanel key={projectId} projectId={projectId} projectName={data.project.name}
+        members={data.members} open onClose={() => setSwarmOpen(false)} />}
     </ChatContext.Provider>
     </TechContext.Provider>
   );

@@ -12,6 +12,7 @@
     "start:proxy": "node server.mjs",
     "start:selfhosted": "node selfhosted/server.mjs",
     "bootstrap:selfhosted": "node selfhosted/cli.mjs bootstrap",
+    "test:swarm": "node --test --test-concurrency=1 ../test/swarm-engine.test.mjs selfhosted/test/swarm-policy.test.mjs selfhosted/test/swarm-runner.test.mjs",
     "test:selfhosted": "node --test selfhosted/test/integration.test.mjs selfhosted/test/ai.test.mjs desktop-collab/network.test.cjs",
     "typecheck": "tsc --noEmit",
     "mock:test": "node mock/smoke.mjs && node mock/fixes-regression.mjs && node mock/ai-smoke.mjs && node mock/browser-regression.mjs",

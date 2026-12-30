@@ -167,10 +167,14 @@ export function createAiService({ configDir = process.env.NERAL_CONFIG_DIR || pa
       }
     },
     // 调用模型，返回纯文本。消息格式：{ role: 'user'|'assistant', content }
-    async complete(userId, messages, { maxTokens = 1200, system, workspaceOutput = false, reasoningEffort, outputBudgetMultiplier = 1 } = {}) {
+    async complete(userId, messages, { maxTokens = 1200, system, workspaceOutput = false, reasoningEffort,
+      outputBudgetMultiplier = 1, signal, tools, onUsage } = {}) {
       const config = of(userId);
       if (!config) throw Object.assign(new Error('还没有配置 API'), { status: 409 });
-      const record = body => usage?.record(userId,config.provider,config.model,body);
+      const record = body => {
+        usage?.record(userId,config.provider,config.model,body);
+        onUsage?.(config.provider, body);
+      };
       const profile = reasoningProfile(config);
       const effort = reasoningEffort === 'auto' ? undefined : reasoningEffort;
       if (effort !== undefined && !profile.levels.includes(effort)) {
@@ -186,11 +190,13 @@ export function createAiService({ configDir = process.env.NERAL_CONFIG_DIR || pa
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TIMEOUT);
       try {
-        if (config.provider === 'openai') return await callOpenai(config, messages, system, limit, controller.signal, {
-          workspaceOutput, kind: profile.kind, effort, retryCeiling, record,
+        const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+        requestSignal.throwIfAborted();
+        if (config.provider === 'openai') return await callOpenai(config, messages, system, limit, requestSignal, {
+          workspaceOutput, kind: profile.kind, effort, retryCeiling, record, tools,
         });
-        if (config.provider === 'anthropic') return await callAnthropic(config, messages, system, limit, controller.signal, effort, record);
-        return await callGemini(config, messages, system, limit, controller.signal, effort, record);
+        if (config.provider === 'anthropic') return await callAnthropic(config, messages, system, limit, requestSignal, effort, record, tools);
+        return await callGemini(config, messages, system, limit, requestSignal, effort, record, tools);
       } catch (error) {
         if (controller.signal.aborted) throw modelFailure('模型请求超时，请稍后重试。', 'AI_TIMEOUT', 504);
         throw modelFailure(sanitize(error.message, config.key), error.code, error.status);
@@ -233,7 +239,7 @@ function modelText(text, finish) {
   return text.trim();
 }
 
-async function callOpenai(config, messages, system, maxTokens, signal, { workspaceOutput, kind, effort, retryCeiling, record }) {
+async function callOpenai(config, messages, system, maxTokens, signal, { workspaceOutput, kind, effort, retryCeiling, record, tools }) {
   const deepSeek = kind === 'deepseek';
   const direct = effort ? effort === 'none' : workspaceOutput || maxTokens <= 128;
   const jsonOutput = deepSeek && workspaceOutput;
@@ -247,6 +253,7 @@ async function callOpenai(config, messages, system, maxTokens, signal, { workspa
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.key },
       body: JSON.stringify({
         model: config.model, messages: input,
+        ...(tools && { tools: tools.map(fn => ({ type: 'function', function: fn })) }),
         ...(kind === 'openai'
           ? { max_completion_tokens: limit, ...(effort && { reasoning_effort: effort }) }
           : { max_tokens: limit, temperature: 0.3 }),
@@ -263,21 +270,27 @@ async function callOpenai(config, messages, system, maxTokens, signal, { workspa
     return body?.choices?.[0];
   };
   let choice = await request(maxTokens, direct);
-  if (deepSeek && !effort && choice?.finish_reason === 'length') {
+  // One Swarm reservation pays for one request. Never silently retry that turn.
+  if (deepSeek && !tools && !effort && choice?.finish_reason === 'length') {
     // Retry generation before returning anything to the caller's file/action handling.
     if (!direct) choice = await request(maxTokens, true);
     else if (workspaceOutput && maxTokens < retryCeiling) choice = await request(Math.min(retryCeiling, maxTokens * 2), true);
   }
+  if (tools && choice?.message?.tool_calls?.length) {
+    modelText('tool', choice.finish_reason);
+    return choice.message.tool_calls.map(c => ({ name: c.function.name, args: JSON.parse(c.function.arguments) }));
+  }
   return modelText(choice?.message?.content, choice?.finish_reason);
 }
 
-async function callAnthropic(config, messages, system, maxTokens, signal, effort, record) {
+async function callAnthropic(config, messages, system, maxTokens, signal, effort, record, tools) {
   const response = await requestModel(config.baseUrl + '/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': config.key, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({
       model: config.model,
       max_tokens: maxTokens,
+      ...(tools && { tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })) }),
       ...(effort && { thinking: { type: 'adaptive' }, output_config: { effort } }),
       ...(system ? { system } : {}),
       messages: messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'assistant' : 'user', content })),
@@ -287,17 +300,21 @@ async function callAnthropic(config, messages, system, maxTokens, signal, effort
   const body = await response.json().catch(() => null);
   if (!response.ok || body?.error) throw modelHttpFailure(response.status, body?.error?.message);
   record(body);
+  if (tools && body?.stop_reason === 'tool_use') {
+    return body.content.filter(part => part.type === 'tool_use').map(c => ({ name: c.name, args: c.input }));
+  }
   const text = (body?.content ?? []).filter((part) => part.type === 'text').map((part) => part.text).join('');
   return modelText(text, body?.stop_reason);
 }
 
-async function callGemini(config, messages, system, maxTokens, signal, effort, record) {
+async function callGemini(config, messages, system, maxTokens, signal, effort, record, tools) {
   const url = `${config.baseUrl}/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.key)}`;
   const response = await requestModel(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+      ...(tools && { tools: [{ functionDeclarations: tools }] }),
       contents: messages.map(({ role, content }) => ({ role: role === 'assistant' ? 'model' : 'user', parts: [{ text: content }] })),
       generationConfig: {
         maxOutputTokens: maxTokens, temperature: 0.3,
@@ -310,6 +327,10 @@ async function callGemini(config, messages, system, maxTokens, signal, effort, r
   if (!response.ok || body?.error) throw modelHttpFailure(response.status, body?.error?.message);
   record(body);
   const candidate = body?.candidates?.[0];
+  if (tools && candidate?.finishReason === 'STOP') {
+    const calls = (candidate.content?.parts ?? []).filter(part => part.functionCall);
+    if (calls.length) return calls.map(({ functionCall: c }) => ({ name: c.name, args: c.args }));
+  }
   const text = (candidate?.content?.parts ?? []).filter(part => !part.thought).map(part => part.text ?? '').join('');
   return modelText(text, candidate?.finishReason ?? body?.promptFeedback?.blockReason);
 }
