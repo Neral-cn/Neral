@@ -93,6 +93,12 @@ function seedAppAiConfig(dataDir, keyPlain) {
     record(cleared && cleared.configured === false ? 'PASS' : 'FAIL', 'pilot-live-config', JSON.stringify(cleared));
   }
 
+  // 执行前确认不可通过接口关闭（P1.3 契约）。
+  const tryOff = await workbench.webContents.executeJavaScript('window.neralAgents.pilot({ op: "config", confirmEach: false })');
+  const statusAfter = await workbench.webContents.executeJavaScript('window.neralAgents.pilot({ op: "status" })');
+  record(tryOff && tryOff.confirmEach === true && statusAfter && statusAfter.confirmEach === true ? 'PASS' : 'FAIL',
+    'pilot-confirm-forced', JSON.stringify({ tryOff, statusConfirmEach: statusAfter && statusAfter.confirmEach }));
+
   const fail = results.filter((item) => item.status === 'FAIL').length;
   console.log(`[config] ${results.filter((item) => item.status === 'PASS').length} PASS / ${fail} FAIL`);
   await bench.dispose();

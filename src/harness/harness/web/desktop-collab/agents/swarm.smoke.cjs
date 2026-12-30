@@ -223,6 +223,12 @@ if (argument && argument.endsWith('app.asar')) {
       'pet-hide', JSON.stringify({ hidden, hiddenStatus }));
   }
 
+  // P1.3：智能模式执行前确认无条件开启（只查配置，不截屏不执行）。
+  const pilotConfirm = await js('window.neralAgents.pilot({ op: "config", confirmEach: false })');
+  const pilotStatusConfirm = await js('window.neralAgents.pilot({ op: "status" })');
+  record(pilotConfirm && pilotConfirm.confirmEach === true && pilotStatusConfirm && pilotStatusConfirm.confirmEach === true
+    ? 'PASS' : 'FAIL', 'pilot-confirm-forced', JSON.stringify({ pilotConfirm, confirmEach: pilotStatusConfirm && pilotStatusConfirm.confirmEach }));
+
   const fail = results.filter((item) => item.status === 'FAIL').length;
   console.log(`[swarm] ${results.filter((item) => item.status === 'PASS').length} PASS / ${fail} FAIL`);
   fixture.destroy();

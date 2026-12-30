@@ -75,6 +75,7 @@ function setRunning(value) {
   prompt.disabled = running;
 }
 
+// 手动智能模式：只有明确在输入框里输入文字并提交（回车 / 箭头按钮）才走这里，仍会先弹整次任务授权。
 async function run(text) {
   const instruction = String(text || '').trim();
   if (!instruction) { setStatus('请先输入要做什么', 'error'); prompt.focus(); return; }
@@ -94,10 +95,20 @@ async function run(text) {
 
 ball.addEventListener('click', () => expand());
 form.addEventListener('submit', (event) => { event.preventDefault(); if (!running) void run(prompt.value); });
-stop.addEventListener('click', async () => { setStatus('正在停止…'); await call('stop'); });
+function resetLocal() {
+  recording = false;
+  mic.dataset.listening = 'false';
+  setRunning(false);
+}
+async function stopEverything() {
+  setStatus('正在停止…');
+  resetLocal();
+  await call('stop');
+}
+stop.addEventListener('click', () => { void stopEverything(); });
 window.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  if (running) { void call('stop'); return; }
+  if (running || recording) { event.preventDefault(); void stopEverything(); return; }
   if (expanded) { event.preventDefault(); collapse(); }
 });
 window.addEventListener('blur', () => { if (!running) collapse(); });
@@ -111,12 +122,12 @@ window.addEventListener('pointerleave', () => {
   void call('ignore', true);
 });
 
-// 按住说话：按下开始，松开结束；结束拿到文字后直接执行。
+// 按住说话：按下开始，松开结束；转写结果只送工作台本地预览，绝不自动启动 pilot。
 function startVoice() {
   if (recording || running) return;
   recording = true;
   mic.dataset.listening = 'true';
-  setStatus('在听…');
+  setStatus('在听…松开转写到工作台预览');
   void call('voice-start').then((result) => {
     if (result && result.ok) return;
     recording = false;
@@ -129,11 +140,11 @@ async function finishVoice() {
   recording = false;
   mic.dataset.listening = 'false';
   const result = await call('voice-finish');
+  if (result && result.cancelled) { setStatus('已停止'); return; }
   const text = result && result.ok ? String(result.text || '').trim() : '';
   if (!text) { setStatus((result && result.error) || '没听清，再试一次', 'error'); return; }
   prompt.value = text;
-  setStatus('');
-  void run(text);
+  setStatus('已送工作台预览，不会自动执行');
 }
 mic.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
@@ -145,14 +156,16 @@ mic.addEventListener('pointercancel', () => { void finishVoice(); });
 
 if (api && typeof api.onEvent === 'function') {
   api.onEvent((event) => {
-    if (!event || event.type !== 'pilot') return;
+    if (!event || typeof event !== 'object') return;
+    if (event.type === 'overlay-stop') { resetLocal(); setStatus('已停止'); return; }
+    if (event.type !== 'pilot') return;
     switch (event.phase) {
       case 'start': setStatus('开始：' + String(event.detail || '')); break;
       case 'thinking': setStatus('正在看屏幕…'); break;
       case 'action': setStatus('第 ' + event.step + ' 步：' + String(event.detail || '')); break;
       case 'done': setStatus('完成：' + String(event.detail || '')); break;
       case 'error': setStatus('出错：' + String(event.detail || ''), 'error'); break;
-      case 'stopped': setStatus('已停止'); break;
+      case 'stopped': resetLocal(); setStatus('已停止'); break;
       default: break;
     }
   });

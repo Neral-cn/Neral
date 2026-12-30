@@ -20,10 +20,16 @@ const hotkeyModule = (() => { try { return require('./hotkey.cjs'); } catch { re
 const overlayModule = (() => { try { return require('./overlay.cjs'); } catch { return null; } })();
 const serverModule = (() => { try { return require('../server.cjs'); } catch { return null; } })();
 
-function createWorkbench(root, icon) {
+function createWorkbench(root, icon, deps = {}) {
   const page = pathToFileURL(path.join(__dirname, 'index.html')).href;
   let win, selected, pending = 0, closing = false;
   let project = null;
+  // stopEpoch：每次统一 stop 递增。await 之后发现代次变了，说明已被停止，结果直接丢弃，不再下发或执行。
+  let stopEpoch = 0;
+  let talkBusy = false;
+  let talking = false;
+  let pilot = null;
+  let hotkey = null;
   const team = createTeam({ledger:createLedger(root), context:()=>project, list:()=>manager.list()});
   const mailbox = createMailbox({handle:(id,payload)=>team.handle(id,payload)});
   const freefall = createFreefall();
@@ -40,30 +46,48 @@ function createWorkbench(root, icon) {
     try { companion?.state?.(state); } catch { /* companion 不可用时忽略 */ }
     sendWorkbench({ type: 'swarm-state', state });
   }
-  async function focusWorkbench() {
-    if (win && !win.isDestroyed()) {
+  // 唤起工作台并等到页面脚本就绪（isLoading=false、URL 正确、neralAgents.onEvent 已可用），
+  // 否则 sendWorkbench 会因 URL 还是 about:blank 或仍在加载而丢消息。
+  async function focusWorkbench(timeoutMs = 15000) {
+    if (!win || win.isDestroyed()) show();
+    else {
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      return;
     }
-    // 工作台已关闭：重建窗口并等页面加载完成后再转发意图。
-    show();
     const target = win;
-    if (!target) return;
-    for (let i = 0; i < 100; i += 1) {
-      if (target.isDestroyed()) return;
-      if (!target.webContents.isLoading()) break;
+    if (!target) return false;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (target.isDestroyed()) return false;
+      if (!target.webContents.isLoading() && target.webContents.getURL() === page) {
+        try {
+          const ready = await target.webContents.executeJavaScript(
+            'Boolean(window.neralAgents && typeof window.neralAgents.onEvent === "function" && document.readyState !== "loading")');
+          if (ready && !target.isDestroyed() && target.webContents.getURL() === page) {
+            target.show();
+            target.focus();
+            return true;
+          }
+        } catch { /* 导航/加载切换中，下一轮再试 */ }
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    if (!target.isDestroyed()) { target.show(); target.focus(); }
+    return false;
+  }
+  // 语音只产草稿：唤起工作台后交给本地预览（voice-draft），绝不在这里启动 pilot 或任何执行。
+  async function deliverVoiceDraft(text, error) {
+    const payload = { type: 'voice-draft', text: typeof text === 'string' ? text : '' };
+    if (error) payload.error = String(error);
+    if (!(await focusWorkbench())) return false;
+    if (!win || win.isDestroyed() || win.webContents.isLoading() || win.webContents.getURL() !== page) return false;
+    sendWorkbench(payload);
+    return true;
   }
   async function onCompanionIntent(intent) {
     if (!['voice','desktop','stop'].includes(intent)) return;
     if (intent === 'stop') {
-      Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
-      Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
-      pipeState('idle');
+      stopAll();
       sendPetIntent(intent);
       return;
     }
@@ -80,20 +104,20 @@ function createWorkbench(root, icon) {
     });
     return answer.response === 1;
   }
-  const desktop = desktopModule?.createDesktop ? desktopModule.createDesktop({
+  const desktop = Object.hasOwn(deps, 'desktop') ? deps.desktop : (desktopModule?.createDesktop ? desktopModule.createDesktop({
     dir: embeddedRuntime,
     confirm: confirmDesktop,
     active: () => Boolean(!closing && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
     emit: pipeState,
-  }) : null;
+  }) : null);
   let voice = null;
   try {
-    voice = voiceModule?.createVoice ? voiceModule.createVoice({ dir: embeddedRuntime }) : null;
+    voice = Object.hasOwn(deps, 'voice') ? deps.voice : (voiceModule?.createVoice ? voiceModule.createVoice({ dir: embeddedRuntime }) : null);
   } catch {
     // 缺 Voice.exe 或初始化失败时只让语音暂不可用，不能拖垮整个应用。
     voice = null;
   }
-  const companion = companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null;
+  const companion = Object.hasOwn(deps, 'companion') ? deps.companion : (companionModule?.createCompanion ? companionModule.createCompanion({ onIntent: onCompanionIntent }) : null);
 
   // 顶部悬浮球：屏幕上方居中的独立置顶小窗，透明区域点击穿透。
   let overlay = null;
@@ -118,20 +142,43 @@ function createWorkbench(root, icon) {
         return pilot.handle({ op: 'run', instruction: payload.trim() });
       }
       case 'stop':
-        return pilot ? pilot.handle({ op: 'stop' }) : { ok: true };
+        await stopAll();
+        return { ok: true };
       case 'voice-start': {
         if (!voice) return { ok: false, error: '语音模块暂不可用' };
+        const epoch = stopEpoch;
         const result = await Promise.resolve(voice.handle({ op: 'start' }))
           .catch(() => ({ ok: false, error: '语音模块暂不可用' }));
+        if (epoch !== stopEpoch) {
+          await Promise.resolve(voice.handle({ op: 'cancel' })).catch(() => null);
+          return { ok: false, cancelled: true, error: '已停止' };
+        }
         if (result?.ok) pipeState('listen');
+        else pipeState('blocked');
         return result;
       }
       case 'voice-finish': {
         if (!voice) return { ok: false, error: '语音模块暂不可用' };
+        const epoch = stopEpoch;
         const result = await Promise.resolve(voice.handle({ op: 'finish' }))
           .catch(() => ({ ok: false, error: '语音模块暂不可用' }));
+        if (epoch !== stopEpoch || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
         pipeState('idle');
-        return result;
+        const text = result && result.ok ? String(result.text || '').trim() : '';
+        if (text) {
+          const delivered = await deliverVoiceDraft(text);
+          if (epoch !== stopEpoch || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
+          pipeState('idle');
+          return delivered
+            ? { ok: true, text, routed: 'draft' }
+            : { ok: false, text, routed: 'draft', error: '工作台未就绪，草稿未送达' };
+        }
+        const message = String((result && result.error) || '没听清，再试一次');
+        pipeState('blocked');
+        await deliverVoiceDraft('', message);
+        if (epoch !== stopEpoch || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
+        pipeState('idle');
+        return { ok: false, error: message, routed: 'draft' };
       }
       default:
         throw Error('未知操作');
@@ -139,10 +186,8 @@ function createWorkbench(root, icon) {
   });
 
   // —— 智能操作（Freefall 客户端翻译版）：截屏 → 模型 → 模拟点击 ——
-  let pilotConfirmEach = true; // 执行前确认（每次任务开始时问一次），默认开；拿不到用户决定一律拒绝
-  let pilot = null;
-  let hotkey = null;
-  let talking = false;
+  // 执行前确认无条件强制开启（只读常量），任何配置接口都不能关掉。
+  const pilotConfirmEach = true;
   function emitPilot(event) {
     if (typeof event === 'string') { pipeState(event); return; }
     if (event && typeof event === 'object' && event.type === 'pilot') {
@@ -151,16 +196,23 @@ function createWorkbench(root, icon) {
     }
   }
   async function confirmPilot({ summary, title } = {}) {
-    if (!pilotConfirmEach) return true;
-    // 从悬浮球发起时，确认框挂在当前聚焦的窗口上；没有可用窗口一律拒绝。
+    // 授权的是整次任务，不是其中一步；summary（含隐私说明）原样完整展示，不截断。
     const parent = BrowserWindow.getFocusedWindow()
       || (win && !win.isDestroyed() ? win : null);
     if (!parent) return false;
     const answer = await dialog.showMessageBox(parent, {
-      type: 'question', title: 'Neral · 智能操作',
-      message: '允许执行这一步吗？',
-      detail: (title ? String(title).slice(0, 120) + '\n\n' : '') + String(summary || '').slice(0, 1200),
-      buttons: ['取消', '确认执行'], defaultId: 0, cancelId: 0, noLink: true,
+      type: 'question',
+      title: 'Neral · 智能模式任务授权',
+      message: '是否授权执行本次完整任务（授权整次任务，而非单独一步）？',
+      detail: [
+        `任务：${title == null ? '' : String(title)}`,
+        '',
+        `完整任务说明：${summary == null ? '' : String(summary)}`,
+        '',
+        '授权范围：整次任务（执行期间模型会连续看屏幕并决定多步鼠标键盘操作）。屏幕截图会发送给你配置的模型 API，可能包含屏幕上的文字内容（隐私说明）。',
+        '中断方式：执行中可随时按 Esc 两次、点「停止」、或你自己按任意键/点鼠标立即终止。',
+      ].join('\n'),
+      buttons: ['取消', '授权整次任务'], defaultId: 0, cancelId: 0, noLink: true,
     });
     return answer.response === 1;
   }
@@ -189,32 +241,59 @@ function createWorkbench(root, icon) {
       } catch { return null; }
     }
     function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
-    pilot = pilotModule?.createPilot ? pilotModule.createPilot({ dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config: pilotConfig }) : null;
+    pilot = pilotModule?.createPilot ? pilotModule.createPilot({
+      dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config: pilotConfig, ...(deps.pilotOptions || {}),
+    }) : null;
   } catch {
     pilot = null;
   }
+  // 统一停止：同一拍同步向 voice / desktop / pilot 发出取消，并递增 stopEpoch 让尚未返回的异步结果作废。
   function stopAll() {
-    Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
-    Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
-    Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
+    stopEpoch += 1;
     talking = false;
+    const jobs = [];
+    try { jobs.push(Promise.resolve(pilot?.handle?.({ op: 'stop' }))); } catch { /* 模块异常不影响其它停止 */ }
+    try { jobs.push(Promise.resolve(voice?.handle?.({ op: 'cancel' }))); } catch { /* 同上 */ }
+    try { jobs.push(Promise.resolve(desktop?.handle?.({ op: 'stop' }))); } catch { /* 同上 */ }
     pipeState('idle');
+    try { overlay?.send?.({ type: 'overlay-stop' }); } catch { /* 悬浮球已关闭 */ }
+    return Promise.allSettled(jobs).then(() => ({ ok: true }));
   }
+  // 全局说话热键：开麦→说话→再按一次结束转写。转写只送工作台预览，绝不自动启动 pilot。
   async function toggleTalk() {
-    if (!voice) return;
-    if (!talking) {
-      const started = await Promise.resolve(voice.handle({ op: 'start' })).catch(() => null);
-      talking = Boolean(started && started.ok);
-      if (talking) pipeState('listen');
-      return;
+    if (!voice || closing || swarmCleaned || talkBusy) return;
+    talkBusy = true;
+    const epoch = stopEpoch;
+    try {
+      if (!talking) {
+        const started = await Promise.resolve(voice.handle({ op: 'start' })).catch(() => ({ ok: false, error: '语音模块暂不可用' }));
+        if (epoch !== stopEpoch || swarmCleaned) {
+          await Promise.resolve(voice.handle({ op: 'cancel' })).catch(() => null);
+          return;
+        }
+        talking = Boolean(started && started.ok);
+        if (talking) { pipeState('listen'); return; }
+        pipeState('blocked');
+        await deliverVoiceDraft('', String((started && started.error) || '语音启动失败'));
+        if (epoch === stopEpoch) pipeState('idle');
+        return;
+      }
+      talking = false;
+      pipeState('idle');
+      const done = await Promise.resolve(voice.handle({ op: 'finish' })).catch(() => ({ ok: false, error: '语音识别失败' }));
+      if (epoch !== stopEpoch || swarmCleaned) return;
+      const text = done && done.ok ? String(done.text || '').trim() : '';
+      if (text) {
+        await deliverVoiceDraft(text);
+        if (epoch === stopEpoch) pipeState('idle');
+        return;
+      }
+      pipeState('blocked');
+      await deliverVoiceDraft('', String((done && done.error) || '没有识别到清晰语音'));
+      if (epoch === stopEpoch) pipeState('idle');
+    } finally {
+      talkBusy = false;
     }
-    talking = false;
-    const done = await Promise.resolve(voice.handle({ op: 'finish' })).catch(() => null);
-    pipeState('idle');
-    const text = done && done.ok ? String(done.text || '').trim() : '';
-    if (!text || !pilot) return;
-    await focusWorkbench();
-    Promise.resolve(pilot.handle({ op: 'run', instruction: text })).catch(() => {});
   }
   // 全局热键会拦截系统组合键，只在用户显式开启后注册；关闭或退出时注销。
   function setHotkey(enabled) {
@@ -228,8 +307,8 @@ function createWorkbench(root, icon) {
     try {
       const result = hotkeyModule.createHotkey({
         onTalk: () => { void toggleTalk(); },
-        onStop: () => { stopAll(); },
-        globalShortcut,
+        onStop: () => { void stopAll(); },
+        globalShortcut: deps.globalShortcut || globalShortcut,
       });
       if (!result?.ok) return { ok: false, error: result?.error || '热键注册失败' };
       hotkey = result;
@@ -242,7 +321,7 @@ function createWorkbench(root, icon) {
   async function cleanupSwarm() {
     if (swarmCleaned) return;
     swarmCleaned = true;
-    await Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
+    await stopAll();
     ipcMain.removeHandler('neral:overlay');
     try { overlay?.dispose?.(); } catch { /* 已销毁 */ }
     overlay = null;
@@ -358,7 +437,7 @@ function createWorkbench(root, icon) {
           const hasConfirm = typeof id.confirmEach === 'boolean';
           const hasHotkey = typeof id.hotkey === 'boolean';
           if (!hasConfirm && !hasHotkey) return { ok: false, error: 'config 需要 confirmEach 或 hotkey' };
-          if (hasConfirm) pilotConfirmEach = id.confirmEach;
+          // 执行前确认强制开启：即使请求 confirmEach:false 也只回 true，不改常量。
           const hotkeyResult = hasHotkey ? setHotkey(id.hotkey) : { ok: true, enabled: Boolean(hotkey) };
           return { ...hotkeyResult, confirmEach: pilotConfirmEach };
         }
@@ -368,6 +447,10 @@ function createWorkbench(root, icon) {
           return { ok: false, error: '请输入 1 到 1000 个字符的指令' };
         }
         try {
+          if (op === 'stop') {
+            await stopAll();
+            return { ok: true };
+          }
           const result = await pilot.handle(op === 'run' ? { op, instruction: id.instruction } : { op });
           return op === 'status' ? { ...result, confirmEach: pilotConfirmEach, hotkey: Boolean(hotkey) } : result;
         } catch {
