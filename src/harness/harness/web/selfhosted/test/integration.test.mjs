@@ -2,6 +2,7 @@
 // 覆盖：管理员 bootstrap、登录限速、Cookie + CSRF、邀请注册与并发一次性、
 // 项目/计划/任务/上传/验收、SSE 断线补收与 410、幂等重放、越权、退出与重启恢复。
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -120,6 +121,139 @@ async function waitForEvent(response, predicate, label) {
   }
   assert.fail(`等待事件超时：${label}`);
 }
+
+test('Swarm 在途查询、正常停服与异常退出，连续恢复不重放或重复计费', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neral-run-restart-'));
+  const config = makeConfig(dir);
+  let app;
+  const start = async () => {
+    app = createSelfHostedServer(config);
+    const { port } = await app.start();
+    const client = makeClient('http://127.0.0.1:' + port);
+    await client.post('/api/v1/auth/login', { username: 'admin', password: PASSWORD }, { expect: 200 });
+    return client;
+  };
+  const stop = async () => { await app.stop(); app = null; };
+  t.after(async () => {
+    if (app) await stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await bootstrapAdmin(config, { username: 'admin', password: PASSWORD });
+  const admin = await start();
+  const owner_id = app.store.userByUsernameKey('admin').id;
+  const project_id = app.store.createProject({ name: '中断测试', userId: owner_id,
+    dataPolicy: 'internal_only', defaultExecutor: 'harness', goal: '' }).id;
+  const agent_id = app.store.createAgent({ ownerId: owner_id, label: '统计', executor: 'harness',
+    runtime: 'swarm', modelRoute: 'swarm', tools: ['finish'] }).id;
+  const pathBase = `/api/v1/projects/${project_id}/swarm`;
+  const runs = pathBase + '/runs';
+  await admin.put(pathBase + '/agents/' + agent_id, { enabled: true, specialty: '',
+    allow_from: [], allow_to: [], can_spawn: true }, { key: 'settings', expect: 200 });
+  const request = { project_id, agent_id, owner_id, agent_ids: [agent_id], goal: '核查',
+    limits: { max_parallel: 2, max_nodes: 6, max_calls: 8, max_depth: 1, max_output_tokens: 12000 } };
+  const started = Promise.withResolvers(), delayed = Promise.withResolvers();
+  const pending = app.runSwarm(request, { complete() { started.resolve(); return delayed.promise; } });
+  await started.promise;
+  const running = (await admin.get(runs, { expect: 200 })).body.items[0];
+  assert.equal(running.state, 'running');
+  assert.equal(running.usage.reserved, 1600);
+  const second = createSelfHostedServer(config);
+  try {
+    await second.start();
+    assert.equal((await admin.get(runs + '/' + running.id, { expect: 200 })).body.state, 'running');
+  } finally { await second.stop(); }
+  await stop();
+  const interrupted = await pending;
+  assert.equal(interrupted.interrupted, true);
+  assert.equal(interrupted.usage.reserved, 0);
+  delayed.resolve('迟到的回复');
+
+  // Exit only this isolated fixture, after a completed leaf frees a third slot.
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { createSelfHostedServer } from './server.mjs';
+    const app = createSelfHostedServer({ dataDir: process.argv[1], dbFile: process.argv[2],
+      filesDir: process.argv[3], uploadsDir: process.argv[4], workspaceRoot: process.argv[5] });
+    await app.runSwarm(JSON.parse(process.argv[6]), { complete(_, messages, opts) {
+      const { depth, goal } = JSON.parse(messages[0].content);
+      if (goal === 'exit') process.exit(42);
+      if (goal === 'pending') return new Promise(() => {});
+      opts.onUsage('openai', { usage: { prompt_tokens: 1, completion_tokens: 5 } });
+      if (depth) return '已核对 18 人';
+      return ['done', 'pending', 'exit', 'queued'].map(goal => ({ name: 'spawn_agent', args: { goal } }));
+    } });
+  `, dir, config.dbFile, config.filesDir, config.uploadsDir, config.workspaceRoot, JSON.stringify(request)],
+  { cwd: path.dirname(here), encoding: 'utf8', timeout: 10000 });
+  assert.equal(child.status, 42, child.stderr);
+  let prior;
+  for (let i = 0; i < 2; i++) {
+    const client = await start();
+    const items = (await client.get(runs, { expect: 200 })).body.items;
+    assert.equal(items.length, 2);
+    assert.equal(items[0].interrupted, true);
+    assert.deepEqual((await client.get(runs + '/' + running.id, { expect: 200 })).body, interrupted);
+    const run = (await client.get(runs + '/' + items[0].id, { expect: 200 })).body;
+    assert.equal(run.state, 'failed');
+    assert.deepEqual(run.nodes.map(n => n.state), ['failed', 'succeeded', 'failed', 'failed', 'failed']);
+    assert.equal(run.nodes[1].result, '已核对 18 人');
+    assert.deepEqual(run.usage, { calls: 4, spent: 3210, reserved: 0, unknown: 2 });
+    if (prior) assert.deepEqual(run, prior);
+    prior = run;
+    await stop();
+  }
+
+  await t.test('手动续跑复核授权，两个实例仅执行一次，重启后仍保留原记录与累计预算', async () => {
+    const client = await start();
+    const node_ids = prior.nodes.slice(2).map(node => node.id);
+    const resume = { project_id, owner_id, run_id: prior.id, node_ids };
+    const calls = [];
+    const executor = { complete(owner, messages, opts) {
+      const { goal, depth, children } = JSON.parse(messages[0].content);
+      calls.push([owner, goal]);
+      opts.onUsage('openai', { usage: { prompt_tokens: 1, completion_tokens: 5 } });
+      return depth ? goal : children.map(child => child.result).join('/');
+    } };
+    await assert.rejects(app.resumeSwarm({ ...resume, owner_id: 'other' }, executor), { status: 404 });
+    await assert.rejects(app.resumeSwarm({ ...resume, project_id: 'other' }, executor), { status: 404 });
+    await assert.rejects(app.resumeSwarm({ ...resume, limits: request.limits }, executor), { status: 422 });
+    await assert.rejects(app.resumeSwarm({ ...resume, node_ids: node_ids.slice(1) }, executor),
+      { code: 'SWARM_NOT_RESUMABLE' });
+    const setSpawn = can_spawn => client.put(pathBase + '/agents/' + agent_id, {
+      enabled: true, specialty: '', allow_from: [], allow_to: [], can_spawn,
+    }, { key: 'spawn-' + can_spawn, expect: 200 });
+    await setSpawn(false);
+    await assert.rejects(app.resumeSwarm(resume, executor), { status: 404 });
+    await setSpawn(true);
+    assert.deepEqual(calls, []);
+    assert.equal((await client.get(runs, { expect: 200 })).body.items.length, 2);
+
+    const peer = createSelfHostedServer(config);
+    let resumed;
+    try {
+      await peer.start();
+      const outcomes = await Promise.allSettled([app, peer].map(server => server.resumeSwarm(resume, executor)));
+      assert.deepEqual(outcomes.map(o => o.reason?.code ?? o.status).sort(), ['SWARM_ALREADY_RESUMED', 'fulfilled']);
+      resumed = outcomes.find(o => o.status === 'fulfilled').value;
+    } finally { await peer.stop(); }
+    assert.notEqual(resumed.id, prior.id);
+    assert.equal(resumed.resumed_from, prior.id);
+    assert.deepEqual(resumed.resumed_nodes, node_ids);
+    assert.equal(resumed.state, 'succeeded');
+    assert.equal(resumed.result, '已核对 18 人/pending/exit/queued');
+    assert.deepEqual(resumed.nodes[1], prior.nodes[1]);
+    assert.deepEqual(resumed.nodes.map(n => n.attempts), [2, 1, 2, 2, 1]);
+    assert.deepEqual(resumed.limits, prior.limits);
+    assert.deepEqual(resumed.usage, { calls: 8, spent: 3230, reserved: 0, unknown: 2 });
+
+    await stop();
+    const restarted = await start();
+    await assert.rejects(app.resumeSwarm(resume, executor), { code: 'SWARM_ALREADY_RESUMED' });
+    assert.deepEqual(calls, ['pending', 'exit', 'queued', request.goal].map(goal => [owner_id, goal]));
+    assert.equal((await restarted.get(runs, { expect: 200 })).body.items.length, 3);
+    for (const run of [prior, resumed]) {
+      assert.deepEqual((await restarted.get(runs + '/' + run.id, { expect: 200 })).body, run);
+    }
+  });
+});
 
 test('自托管多人协作闭环', async (t) => {
   assert.ok(fs.existsSync(path.join(dist, 'index.html')), '请先执行 npm run build');
@@ -262,6 +396,85 @@ test('自托管多人协作闭环', async (t) => {
 
     const forbiddenInvite = await member.post(`/api/v1/projects/${state.projectId}/invites`, { project_role: 'member', ttl_minutes: 60 }, { key: 'invite-denied' });
     assert.equal(forbiddenInvite.status, 403);
+  });
+
+  await t.test('Swarm 专家由本人配置，项目内可见，写入遵循会话和幂等约束', async () => {
+    const path = `/api/v1/projects/${state.projectId}/swarm/agents`;
+    const member = state.member;
+    const register = (client, label) => client.post('/api/v1/agents', {
+      label, executor: 'harness', runtime: 'swarm', model_route: 'swarm', tools: ['finish'],
+    }, { key: 'register-' + label, expect: 201 });
+    const source = (await register(admin, 'Review')).body.id;
+    const target = (await register(member, 'Stats')).body.id;
+    state.expertId = target;
+    const url = path + '/' + target;
+    const profile = { enabled: true, specialty: '  统计  ', allow_from: [source], allow_to: [], can_spawn: false };
+    await makeClient(base).get(path, { expect: 401 });
+    const directory = (await member.get(path, { expect: 200 })).body;
+    assert.equal(directory.user_id, state.memberId);
+    assert.equal(directory.can_start, false);
+    assert.equal(directory.items.find(item => item.id === target).enabled, false);
+    await admin.put(url, profile, { key: 'other-owner', expect: 403 });
+    await member.put(url, profile, { key: 'no-csrf', csrf: false, expect: 403 });
+    await member.put(url, profile, { expect: 400 });
+    await member.put(url, { ...profile, allow_from: ['unknown'] }, { key: 'invalid', expect: 422 });
+    const saved = (await member.put(url, profile, { key: 'save', expect: 200 })).body;
+    assert.equal(saved.specialty, '统计');
+    assert.deepEqual(saved.allow_from, [source]);
+    assert.equal(saved.can_spawn, false);
+    assert.deepEqual((await member.put(url, profile, { key: 'save', expect: 200 })).body, saved);
+    await member.put(url, { ...profile, can_spawn: true }, { key: 'save', expect: 409 });
+    assert.deepEqual((await admin.get(path, { expect: 200 })).body.items.find(item => item.id === target), saved);
+    assert.equal('model_route' in saved || 'runtime' in saved, false);
+
+    // Read the grants written via the same routes as the project panel.
+    // This internal call deliberately has no production model or public route.
+    await admin.put(path + '/' + source, {
+      ...profile, specialty: '复核', allow_from: [], allow_to: [target],
+    }, { key: 'allow-stats', expect: 200 });
+    const calls = [];
+    const run = await app.runSwarm({
+      project_id: state.projectId, owner_id: state.adminId, agent_id: source, agent_ids: [source, target],
+      goal: '汇总', limits: { max_depth: 1, max_nodes: 2, max_calls: 3, max_parallel: 1, max_output_tokens: 256 },
+    }, { complete(owner, messages, { onUsage, tools }) {
+      const { expert, children } = JSON.parse(messages[0].content);
+      calls.push([owner, expert.id, tools.map(tool => tool.name)]);
+      onUsage('openai', { usage: { prompt_tokens: 12, completion_tokens: 7 } });
+      if (expert.id === target) return '合计 18 人';
+      if (children.length) return '复核后：' + children[0].result;
+      return [{ name: 'delegate_task', args: { agent_id: target, goal: '统计' } }];
+    } });
+    assert.equal(run.result, '复核后：合计 18 人');
+    state.runId = run.id;
+    const runs = `/api/v1/projects/${state.projectId}/swarm/runs`;
+    const detail = runs + '/' + run.id;
+    const list = (await admin.get(runs, { expect: 200 })).body.items;
+    assert.equal(list[0].id, run.id);
+    assert.equal(list[0].state, 'succeeded');
+    assert.ok(!('goal' in list[0]) && !('nodes' in list[0]) && !('result' in list[0]));
+    assert.deepEqual((await admin.get(detail, { expect: 200 })).body, run);
+    await makeClient(base).get(detail, { expect: 401 });
+    await member.get(runs, { expect: 403 });
+    await member.get(detail, { expect: 403 });
+    const setMemberRole = role => app.db.run('UPDATE project_members SET role=? WHERE project_id=? AND user_id=?',
+      [role, state.projectId, state.memberId]);
+    setMemberRole('manager');
+    try {
+      assert.deepEqual((await member.get(runs, { expect: 200 })).body.items, []);
+      await member.get(detail, { expect: 404 });
+    } finally { setMemberRole('member'); }
+    const other = app.store.createProject({ name: '隔离项目', userId: state.adminId,
+      dataPolicy: 'internal_only', defaultExecutor: 'mcp', goal: '' });
+    await admin.get(detail.replace(state.projectId, other.id), { expect: 404 });
+    await member.put(url, { ...profile, allow_from: [] }, { key: 'revoke', expect: 200 });
+    await admin.get(detail, { expect: 404 });
+    await member.put(url, profile, { key: 'restore', expect: 200 });
+    assert.deepEqual(run.usage, { calls: 3, spent: 21, reserved: 0, unknown: 0 });
+    assert.deepEqual(calls, [
+      [state.adminId, source, ['finish', 'delegate_task']],
+      [state.adminId, target, ['finish']],
+      [state.adminId, source, ['finish']],
+    ]);
   });
 
   await t.test('模板规划、计划分工与任务就绪', async () => {
@@ -422,9 +635,13 @@ test('自托管多人协作闭环', async (t) => {
     state.member = member;
     const me = await member.get('/api/v1/me', { expect: 200 });
     assert.equal(me.body.user_id, state.memberId);
+    const directory = await member.get(`/api/v1/projects/${state.projectId}/swarm/agents`, { expect: 200 });
+    assert.equal(directory.body.items.find(item => item.id === state.expertId).specialty, '统计');
 
     const admin2 = makeClient(base);
     const login = await admin2.post('/api/v1/auth/login', { username: 'admin', password: PASSWORD }, { expect: 200 });
+    const prior = await admin2.get(`/api/v1/projects/${state.projectId}/swarm/runs/${state.runId}`, { expect: 200 });
+    assert.equal(prior.body.result, '复核后：合计 18 人');
     state.admin2 = admin2;
     assert.equal(login.body.profile.user_id, state.adminId);
 
