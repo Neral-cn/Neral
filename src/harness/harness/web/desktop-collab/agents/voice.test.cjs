@@ -160,3 +160,26 @@ test('recognizeWav 参数校验（不碰麦克风）', async () => {
   assert.equal((await api.voice({ op: 'status' })).input, 'none');
   api.dispose();
 });
+
+test('启动中取消会隔离旧进程，下一轮可以重新开始且结果只能取一次', async t => {
+  buildFixture();
+  const api = createVoice({ dir: NATIVE });
+  t.after(() => api.dispose());
+  assert.deepEqual(await api.voice({ op: 'cancel' }), { ok: true, stopped: true });
+  const starting = api.voice({ op: 'start', mic: false });
+  assert.equal((await api.voice({ op: 'cancel' })).stopped, true);
+  assertFailure(await starting, 'cancelled');
+  assert.equal((await api.voice({ op: 'start', mic: false })).listening, true);
+  assertFailure(await api.voice({ op: 'finish' }), 'no_speech');
+  assertFailure(await api.voice({ op: 'finish' }), 'not_listening');
+  assert.equal((await api.voice({ op: 'status' })).input, 'none');
+  assert.equal((await api.voice({ op: 'cancel' })).stopped, true);
+});
+
+test('异常 mic 参数不能触发默认采集', async t => {
+  buildFixture();
+  const api = createVoice({ dir: NATIVE });
+  t.after(() => api.dispose());
+  assertFailure(await api.voice({ op: 'start', mic: 'false' }), 'request_invalid');
+  assert.equal((await api.voice({ op: 'status' })).input, 'none');
+});

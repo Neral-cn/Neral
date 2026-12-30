@@ -37,6 +37,8 @@ const MESSAGES = Object.freeze({
   request_invalid: '语音请求格式不对，请重试',
   op_unknown: '不认识的语音操作',
   busy: '上一条语音还在处理，请稍等再说',
+  no_zh_recognizer: '未找到 Windows 中文语音识别器，请在语言设置中安装中文语音包',
+  cancelled: '语音已取消',
   voice_timeout: '语音服务没有响应，请重试',
   voice_write_failed: '语音服务连接中断，请重试',
   voice_unreachable: '语音服务没有响应，请重试',
@@ -73,18 +75,32 @@ function createVoice({ dir } = {}) {
   if (!fs.existsSync(exe)) throw new Error('voice_exe_missing: ' + exe);
 
   let child = null;
-  let pending = null;   // { resolve, reject, timer }
+  let pending = null;   // { resolve, timer }
   let disposed = false;
+
+  // 协议无请求编号。超时或中断时退掉旧进程，避免它的迟到响应被下一轮接收。
+  function disconnect(proc, error) {
+    if (!proc || child !== proc) return;
+    child = null;
+    const waiter = pending;
+    pending = null;
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(fail(error));
+    }
+    if (proc.exitCode === null && !proc.killed) proc.kill();
+  }
 
   function ensureChild() {
     if (disposed) throw new Error('disposed');
     if (child && child.exitCode === null) return child;
     if (child) child = null; // 上一个已退出：允许 finish 语义前重新拉起
-    child = spawn(exe, [], { windowsHide: true });
+    const proc = child = spawn(exe, [], { windowsHide: true });
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     let buffer = '';
     child.stdout.on('data', chunk => {
+      if (child !== proc) return;
       buffer += chunk;
       let index;
       while ((index = buffer.indexOf('\n')) >= 0) {
@@ -102,43 +118,30 @@ function createVoice({ dir } = {}) {
         }
       }
     });
-    const die = error => {
-      const waiter = pending;
-      pending = null;
-      if (waiter) {
-        clearTimeout(waiter.timer);
-        waiter.resolve(fail(error));
-      }
-      child = null;
-    };
-    child.on('error', () => die('voice_unreachable'));
-    child.on('close', () => { if (child) die('voice_exited'); });
-    return child;
+    proc.on('error', () => disconnect(proc, 'voice_unreachable'));
+    proc.once('close', () => disconnect(proc, 'voice_exited'));
+    proc.stdin.on('error', () => disconnect(proc, 'voice_write_failed'));
+    return proc;
   }
 
   // 发送一行请求并等待一行响应；30s 兜底（finish 自身有识别超时）。
   function request(line) {
     return new Promise(resolve => {
+      if (pending) {
+        // 串行协议：上一次请求未回（如长识别）时拒绝并发。
+        return resolve(fail('busy'));
+      }
       let proc;
       try { proc = ensureChild(); }
       catch (error) {
         const code = String(error.message || '').startsWith('disposed') ? 'disposed' : 'voice_unreachable';
         return resolve(fail(code));
       }
-      if (pending) {
-        // 串行协议：上一次请求未回（如长识别）时拒绝并发。
-        return resolve(fail('busy'));
-      }
-      const timer = setTimeout(() => {
-        pending = null;
-        resolve(fail('voice_timeout'));
-      }, 30000);
+      const timer = setTimeout(() => disconnect(proc, 'voice_timeout'), 30000);
       pending = { resolve, timer };
       try { proc.stdin.write(line + '\n'); }
       catch (error) {
-        pending = null;
-        clearTimeout(timer);
-        resolve(fail('voice_write_failed'));
+        disconnect(proc, 'voice_write_failed');
       }
     });
   }
@@ -155,6 +158,11 @@ function createVoice({ dir } = {}) {
       if (!req || typeof req !== 'object' || Array.isArray(req)) return fail('request_invalid');
       const { op } = req;
       if (typeof op !== 'string' || !OPS.has(op)) return fail('op_unknown');
+      if (op === 'cancel' && !disposed && (!child || pending)) {
+        // start/finish 占用串行通道时也能立即关麦。空闲取消不启动子进程。
+        disconnect(child, 'cancelled');
+        return { ok: true, stopped: true };
+      }
       // mic:false 禁麦模式（测试）与 grammar 模式透传给子进程：
       // 不传 = hybrid（听写 + 受限指令并行），'commands' = 纯指令，'dictation' = 纯听写。
       // 阈值固定在子进程内（0.55），调用方不可调低。

@@ -21,6 +21,7 @@ using System.IO;
 using System.Speech.Recognition;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace NeralVoice
 {
@@ -217,32 +218,78 @@ namespace NeralVoice
             return d.ToString("0.###", CultureInfo.InvariantCulture);
         }
 
-        // ---- 识别状态（集中对象，避免委托捕获 ref） ----
-        private class VoiceState
+        // 每次按下独占一个会话。回调只完成本次结果，迟到的事件无法写进下一次录音。
+        private sealed class LiveSession : IDisposable
         {
-            public SpeechRecognitionEngine Engine;
-            public volatile bool Listening;
-            public string RecognizedText;
-            public double Confidence;
-            public volatile bool GotResult;
-            public ManualResetEvent ResultArrived;
-            public Timer TimeoutTimer;
-            public bool UsingMic;
-            // 输入通道：none | null | mic | wav。产品语义要求"麦克风只在显式 start
-            // 且 mic 未禁用时打开"，状态里暴露出来便于测试断言从未开麦。
-            public string InputMode = "none";
-            // 当前会话的有效模式：hybrid（听写+指令，默认）| commands | dictation。
-            public string Grammar;
-            // 识别结果来自哪条文法（commands=受限指令，dictation=自由听写）。
-            public string SourceGrammar;
-            // 指令参数（如输入文本内容），来自文法里的 AppendDictation 语义。
-            public string Payload;
+            private readonly TaskCompletionSource<string> response = new TaskCompletionSource<string>();
+            private SpeechRecognitionEngine engine;
+            private Timer timeout;
+            public readonly string Grammar;
+            public bool Listening { get { return !response.Task.IsCompleted; } }
+            public string Input { get { return !Listening ? "none" : engine == null ? "null" : "mic"; } }
 
-            public void StopListen()
+            public LiveSession(string grammar)
             {
-                Listening = false;
-                try { if (Engine != null) Engine.RecognizeAsyncStop(); } catch { }
-                try { if (Engine != null) Engine.RecognizeAsyncCancel(); } catch { }
+                Grammar = grammar;
+            }
+
+            public void Start(bool mic)
+            {
+                // 禁麦的生命周期检查连默认录音设备也不选择。
+                if (mic)
+                {
+                    engine = BuildEngine();
+                    ApplyGrammar(engine, Grammar);
+                    engine.RecognizeCompleted += OnCompleted;
+                    engine.SetInputToDefaultAudioDevice();
+                }
+                timeout = new Timer(delegate {
+                    response.TrySetResult(Fail("recognize_timeout", null, 0));
+                    Dispose();
+                }, null, MaxSessionMs, Timeout.Infinite);
+                if (mic) engine.RecognizeAsync(RecognizeMode.Single);
+            }
+
+            private void OnCompleted(object sender, RecognizeCompletedEventArgs e)
+            {
+                try
+                {
+                    response.TrySetResult(e.Error != null || e.Cancelled
+                        ? Fail("voice_unreachable", null, 0) : FormatResult(e.Result, Grammar));
+                }
+                catch (Exception)
+                {
+                    response.TrySetResult(Fail("voice_unreachable", null, 0));
+                }
+                // 静音或单句识别可能先于松手结束。保留结果，释放设备。
+                ThreadPool.QueueUserWorkItem(delegate { Dispose(); });
+            }
+
+            public string Finish()
+            {
+                var active = engine;
+                if (Listening && active == null) return Fail("no_speech", null, 0);
+                if (Listening)
+                {
+                    // 松手停止采集，但让引擎处理已收到的声音。取消才丢弃缓存。
+                    try { active.RecognizeAsyncStop(); }
+                    catch (InvalidOperationException) { /* 单句刚好自然结束 */ }
+                }
+                return response.Task.Wait(5000) ? response.Task.Result : Fail("recognize_timeout", null, 0);
+            }
+
+            public void Dispose()
+            {
+                var timer = Interlocked.Exchange(ref timeout, null);
+                if (timer != null) timer.Dispose();
+                var active = Interlocked.Exchange(ref engine, null);
+                if (active == null) return;
+                active.RecognizeCompleted -= OnCompleted;
+                if (Listening)
+                {
+                    try { active.RecognizeAsyncCancel(); } catch (InvalidOperationException) { }
+                }
+                active.Dispose();
             }
         }
 
@@ -258,37 +305,22 @@ namespace NeralVoice
             return null;
         }
 
-        private static VoiceState BuildEngine(bool useMic)
+        private static SpeechRecognitionEngine BuildEngine()
         {
-            var state = new VoiceState();
-            state.UsingMic = useMic;
-            state.ResultArrived = new ManualResetEvent(false);
             RecognizerInfo info = FindZhRecognizer();
             if (info == null) throw new InvalidOperationException("no_zh_recognizer");
-            state.Engine = new SpeechRecognitionEngine(info);
-            var dictation = new DictationGrammar();
-            dictation.Name = "dictation";
-            state.Engine.LoadGrammar(dictation);
-            state.Engine.BabbleTimeout = TimeSpan.FromMilliseconds(NoInputTimeoutMs);
-            state.Engine.InitialSilenceTimeout = TimeSpan.FromMilliseconds(NoInputTimeoutMs);
-            state.Engine.RecognizeCompleted += delegate(object s, RecognizeCompletedEventArgs e)
-            {
-                try
-                {
-                    if (e.Error == null && e.Result != null)
-                    {
-                        state.RecognizedText = e.Result.Text;
-                        state.Confidence = e.Result.Confidence;
-                        state.GotResult = true;
-                        state.SourceGrammar = e.Result.Grammar == null ? null : e.Result.Grammar.Name;
-                        state.Payload = SemanticOf(e.Result, "payload");
-                    }
-                }
-                finally { state.Listening = false; state.ResultArrived.Set(); }
+            return new SpeechRecognitionEngine(info) {
+                BabbleTimeout = TimeSpan.FromMilliseconds(NoInputTimeoutMs),
+                InitialSilenceTimeout = TimeSpan.FromMilliseconds(NoInputTimeoutMs)
             };
-            if (useMic) { state.Engine.SetInputToDefaultAudioDevice(); state.InputMode = "mic"; }
-            // WAV 模式不调用 SetInputToDefaultAudioDevice：麦克风保持关闭。
-            return state;
+        }
+
+        private static string FormatResult(RecognitionResult result, string mode)
+        {
+            if (result == null || string.IsNullOrEmpty(result.Text)) return Fail("no_speech", null, 0);
+            if (result.Confidence < MinConfidence) return Fail("low_confidence", result.Text, result.Confidence);
+            return Accepted(result.Text, result.Confidence, mode,
+                result.Grammar == null ? null : result.Grammar.Name, SemanticOf(result, "payload"));
         }
 
         [STAThread]
@@ -301,7 +333,7 @@ namespace NeralVoice
                 AutoFlush = false,
             };
 
-            var state = new VoiceState(); // 引擎惰性建在 start/recognize
+            LiveSession session = null;
 
             var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
             while (true)
@@ -323,21 +355,21 @@ namespace NeralVoice
 
                 try
                 {
-                    response = Handle(op, request, state);
+                    response = Handle(op, request, ref session);
                 }
                 catch (Exception ex)
                 {
                     string safe = ex.Message == null ? "error" : ex.Message;
                     if (safe.Length > 120) safe = safe.Substring(0, 120);
                     response = JsonObject("ok", "false", "error", JsonString(safe));
-                    if (state.Listening) state.StopListen();
+                    if (session != null) session.Dispose();
+                    session = null;
                 }
                 Emit(stdout, response);
             }
 
             // EOF 收尾：停识别、关引擎（麦克风随引擎释放）。
-            if (state.Listening) state.StopListen();
-            try { if (state.Engine != null) state.Engine.Dispose(); } catch { }
+            if (session != null) session.Dispose();
             stdout.Flush();
             Environment.Exit(0);
         }
@@ -351,102 +383,40 @@ namespace NeralVoice
             }
         }
 
-        private static string Handle(string op, Dictionary<string, object> request, VoiceState state)
+        private static string Handle(string op, Dictionary<string, object> request, ref LiveSession session)
         {
+            object grammarObj;
+            string mode = NormalizeMode(request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null);
             if (op == "start")
             {
-                if (state.Engine == null)
-                {
-                    var fresh = BuildEngine(true);
-                    state.Engine = fresh.Engine;
-                    state.ResultArrived = fresh.ResultArrived;
-                    // 复用 fresh 的事件已挂到同一引擎：直接接管状态。
-                }
-                if (state.Listening) return "{\"ok\":true,\"listening\":true}";
-                state.ResultArrived.Reset();
-                state.RecognizedText = null;
-                state.Confidence = 0;
-                state.GotResult = false;
-                state.SourceGrammar = null;
-                state.Payload = null;
-                // mic:false 为禁麦模式：不设音频输入、不启动识别，仅进入
-                // listening 状态机（finish 将返回 no_speech，cancel 正常）。
-                // 自动化测试验证 start/cancel/finish 生命周期，绝不打开麦克风
-                //（引擎无输入时 RecognizeAsync 会抛错，因此跳过采集启动）。
                 object micObj;
-                bool mic = !request.TryGetValue("mic", out micObj) || !(micObj is bool) || (bool)micObj;
-                // 文法先于采集就绪：mic 路径若先 RecognizeAsync 再载文法，会漏掉开头的话。
-                // 默认 hybrid（听写 + 受限指令并行）；显式 grammar:'commands'
-                // 为纯指令通道，grammar:'dictation' 为纯听写回归。
-                object grammarObj;
-                string requested = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
-                string mode = NormalizeMode(requested);
-                state.Grammar = mode;
-                ApplyGrammar(state.Engine, mode);
-                if (mic)
+                bool hasMic = request.TryGetValue("mic", out micObj);
+                if (hasMic && !(micObj is bool)) return Fail("request_invalid", null, 0);
+                if (session == null || !session.Listening)
                 {
-                    // 引擎若由 BuildEngine(true) 创建，输入已是默认麦克风；避免重复设置。
-                    if (state.InputMode != "mic")
-                    {
-                        state.Engine.SetInputToDefaultAudioDevice(); // 显式 start + mic 未禁用：这一刻才开麦
-                        state.InputMode = "mic";
-                    }
-                    state.Engine.RecognizeAsync(RecognizeMode.Single);
+                    if (session != null) session.Dispose();
+                    session = new LiveSession(mode);
+                    session.Start(!hasMic || (bool)micObj);
                 }
-                else
-                {
-                    state.Engine.SetInputToNull(); // 显式清输入：麦克风保持关闭
-                    state.InputMode = "null";
-                    // 无输入模式：立刻置结果事件，finish 走 no_speech 语义。
-                    state.GotResult = false;
-                    state.ResultArrived.Set();
-                }
-                state.Listening = true;
-                if (state.TimeoutTimer != null) state.TimeoutTimer.Dispose();
-                VoiceState captured = state;
-                state.TimeoutTimer = new Timer(delegate
-                {
-                    try { if (captured.Listening) captured.StopListen(); }
-                    catch { }
-                }, null, MaxSessionMs, Timeout.Infinite);
-                return "{\"ok\":true,\"listening\":true}";
+                return JsonObject("ok", "true", "listening", "true");
             }
 
-            if (op == "finish")
+            if (op == "finish" || op == "cancel")
             {
-                if (!state.Listening && !state.GotResult)
-                    return Fail("not_listening", null, 0);
-                if (!state.ResultArrived.WaitOne(MaxSessionMs))
+                // 先取走当前会话，已消费或已取消的文本不能再次返回。
+                using (var current = session)
                 {
-                    state.StopListen();
-                    return Fail("recognize_timeout", null, 0);
+                    session = null;
+                    if (op == "cancel") return JsonObject("ok", "true", "stopped", "true");
+                    return current == null ? Fail("not_listening", null, 0) : current.Finish();
                 }
-                if (state.TimeoutTimer != null) { state.TimeoutTimer.Dispose(); state.TimeoutTimer = null; }
-                state.Listening = false;
-                if (!state.GotResult || string.IsNullOrEmpty(state.RecognizedText))
-                    return Fail("no_speech", null, 0);
-                // 低置信：不产出可执行结果，返回中文可读错误（含听到的文字，便于改字）。
-                if (state.Confidence < MinConfidence)
-                    return Fail("low_confidence", state.RecognizedText, state.Confidence);
-                return Accepted(state.RecognizedText, state.Confidence,
-                    state.Grammar == null ? "hybrid" : state.Grammar, state.SourceGrammar, state.Payload);
-            }
-
-            if (op == "cancel")
-            {
-                if (state.Listening) state.StopListen();
-                if (state.TimeoutTimer != null) { state.TimeoutTimer.Dispose(); state.TimeoutTimer = null; }
-                state.ResultArrived.Reset();
-                state.RecognizedText = null;
-                state.GotResult = false;
-                return "{\"ok\":true,\"stopped\":true}";
             }
 
             if (op == "status")
             {
-                return JsonObject("ok", "true", "listening", state.Listening ? "true" : "false",
-                    "input", JsonString(state.InputMode),
-                    "grammar", JsonString(state.Grammar == null ? "hybrid" : state.Grammar));
+                return JsonObject("ok", "true", "listening", session != null && session.Listening ? "true" : "false",
+                    "input", JsonString(session == null ? "none" : session.Input),
+                    "grammar", JsonString(session == null ? "hybrid" : session.Grammar));
             }
 
             if (op == "recognize")
@@ -457,29 +427,11 @@ namespace NeralVoice
                     return "{\"ok\":false,\"error\":\"wav_path_invalid\"}";
                 if (!File.Exists(wav)) return "{\"ok\":false,\"error\":\"wav_missing\"}";
                 // WAV 离线识别（测试路径）：一次性引擎，不碰麦克风。
-                VoiceState wavState = BuildEngine(false);
-                try
+                using (var wavEngine = BuildEngine())
                 {
-                    // 默认 hybrid（听写 + 受限指令并行）；'commands' / 'dictation' 可显式指定。
-                    object grammarObj;
-                    string requested = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
-                    string mode = NormalizeMode(requested);
-                    ApplyGrammar(wavState.Engine, mode);
-                    wavState.InputMode = "wav";
-                    wavState.Engine.SetInputToWaveFile(wav);
-                    // 同步识别：带总超时（WAV 不会有实时拖长）。
-                    RecognitionResult result = wavState.Engine.Recognize(TimeSpan.FromMilliseconds(20000));
-                    if (result == null || string.IsNullOrEmpty(result.Text))
-                        return Fail("no_speech", null, 0);
-                    if (result.Confidence < MinConfidence)
-                        return Fail("low_confidence", result.Text, result.Confidence);
-                    return Accepted(result.Text, result.Confidence, mode,
-                        result.Grammar == null ? null : result.Grammar.Name,
-                        SemanticOf(result, "payload"));
-                }
-                finally
-                {
-                    try { wavState.Engine.Dispose(); } catch { }
+                    ApplyGrammar(wavEngine, mode);
+                    wavEngine.SetInputToWaveFile(wav);
+                    return FormatResult(wavEngine.Recognize(TimeSpan.FromMilliseconds(20000)), mode);
                 }
             }
 

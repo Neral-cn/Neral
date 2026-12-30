@@ -28,6 +28,7 @@ function createWorkbench(root, icon, deps = {}) {
   let stopEpoch = 0;
   let talkBusy = false;
   let talking = false;
+  let overlayVoice = null;
   let pilot = null;
   let hotkey = null;
   const team = createTeam({ledger:createLedger(root), context:()=>project, list:()=>manager.list()});
@@ -163,39 +164,38 @@ function createWorkbench(root, icon, deps = {}) {
         return { ok: true };
       case 'voice-start': {
         if (!voice) return { ok: false, error: '语音模块暂不可用' };
-        const epoch = stopEpoch;
+        if (overlayVoice || talking || talkBusy) return { ok: false, error: '上一条语音还在处理，请稍等再说' };
+        const session = { ready: false };
+        overlayVoice = session;
         const result = await Promise.resolve(voice.handle({ op: 'start' }))
           .catch(() => ({ ok: false, error: '语音模块暂不可用' }));
-        if (epoch !== stopEpoch) {
-          await Promise.resolve(voice.handle({ op: 'cancel' })).catch(() => null);
-          return { ok: false, cancelled: true, error: '已停止' };
-        }
-        if (result?.ok) pipeState('listen');
-        else pipeState('blocked');
+        if (session !== overlayVoice || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
+        if (result?.ok) { session.ready = true; pipeState('listen'); }
+        else { overlayVoice = null; pipeState('blocked'); }
         return result;
+      }
+      case 'voice-cancel': {
+        if (overlayVoice) {
+          overlayVoice = null;
+          pipeState('idle');
+          await Promise.resolve(voice.handle({ op: 'cancel' })).catch(() => null);
+        }
+        return { ok: true, cancelled: true };
       }
       case 'voice-finish': {
         if (!voice) return { ok: false, error: '语音模块暂不可用' };
-        const epoch = stopEpoch;
+        const session = overlayVoice;
+        if (!session?.ready) return { ok: false, error: '请先按住麦克风说话' };
+        session.ready = false;
         const result = await Promise.resolve(voice.handle({ op: 'finish' }))
           .catch(() => ({ ok: false, error: '语音模块暂不可用' }));
-        if (epoch !== stopEpoch || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
-        pipeState('idle');
+        if (session !== overlayVoice || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
+        overlayVoice = null;
+        // 按压转写直接返回发起窗口，渲染层再次核对本次按压。只有全局热键需要另发草稿事件。
         const text = result && result.ok ? String(result.text || '').trim() : '';
-        if (text) {
-          const delivered = await deliverVoiceDraft(text);
-          if (epoch !== stopEpoch || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
-          pipeState('idle');
-          return delivered
-            ? { ok: true, text, routed: 'draft' }
-            : { ok: false, text, routed: 'draft', error: '工作台未就绪，草稿未送达' };
-        }
-        const message = String((result && result.error) || '没听清，再试一次');
-        pipeState('blocked');
-        await deliverVoiceDraft('', message);
-        if (epoch !== stopEpoch || swarmCleaned) return { ok: false, cancelled: true, error: '已停止' };
+        if (!text) pipeState('blocked');
         pipeState('idle');
-        return { ok: false, error: message, routed: 'draft' };
+        return text ? { ok: true, text } : { ok: false, error: result?.message || result?.error || '没听清，再试一次' };
       }
       default:
         throw Error('未知操作');
@@ -245,6 +245,7 @@ function createWorkbench(root, icon, deps = {}) {
   function stopAll() {
     stopEpoch += 1;
     talking = false;
+    overlayVoice = null;
     const jobs = [];
     try { jobs.push(Promise.resolve(pilot?.handle?.({ op: 'stop' }))); } catch { /* 模块异常不影响其它停止 */ }
     try { jobs.push(Promise.resolve(voice?.handle?.({ op: 'cancel' }))); } catch { /* 同上 */ }
@@ -255,20 +256,17 @@ function createWorkbench(root, icon, deps = {}) {
   }
   // 全局说话热键：开麦→说话→再按一次结束转写。转写只送工作台预览，绝不自动启动 pilot。
   async function toggleTalk() {
-    if (!voice || closing || swarmCleaned || talkBusy) return;
+    if (!voice || closing || swarmCleaned || talkBusy || overlayVoice) return;
     talkBusy = true;
     const epoch = stopEpoch;
     try {
       if (!talking) {
         const started = await Promise.resolve(voice.handle({ op: 'start' })).catch(() => ({ ok: false, error: '语音模块暂不可用' }));
-        if (epoch !== stopEpoch || swarmCleaned) {
-          await Promise.resolve(voice.handle({ op: 'cancel' })).catch(() => null);
-          return;
-        }
+        if (epoch !== stopEpoch || swarmCleaned) return;
         talking = Boolean(started && started.ok);
         if (talking) { pipeState('listen'); return; }
         pipeState('blocked');
-        await deliverVoiceDraft('', String((started && started.error) || '语音启动失败'));
+        await deliverVoiceDraft('', String(started?.message || started?.error || '语音启动失败'));
         if (epoch === stopEpoch) pipeState('idle');
         return;
       }
@@ -283,7 +281,7 @@ function createWorkbench(root, icon, deps = {}) {
         return;
       }
       pipeState('blocked');
-      await deliverVoiceDraft('', String((done && done.error) || '没有识别到清晰语音'));
+      await deliverVoiceDraft('', String(done?.message || done?.error || '没有识别到清晰语音'));
       if (epoch === stopEpoch) pipeState('idle');
     } finally {
       talkBusy = false;
@@ -368,6 +366,7 @@ function createWorkbench(root, icon, deps = {}) {
     wc.on('will-attach-webview', event => event.preventDefault());
     win.once('ready-to-show', () => win?.show());
     win.on('blur', () => {
+      if (overlayVoice || talking || talkBusy) return;
       Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
     });
     win.once('closed', () => {
@@ -412,6 +411,7 @@ function createWorkbench(root, icon, deps = {}) {
         if (!voice) return { ok: false, error: '语音模块暂不可用' };
         const op = id && typeof id === 'object' ? id.op : null;
         if (!['start','finish','cancel','status'].includes(op)) return { ok: false, error: '未知语音操作' };
+        if (overlayVoice || talking || talkBusy) return { ok: false, error: '悬浮球正在处理语音，请稍后再试' };
         if (op === 'start' && !win.isFocused()) return { ok: false, error: '请先聚焦本机工作台' };
         try {
           const result = await voice.handle({ op });

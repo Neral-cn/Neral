@@ -14,7 +14,7 @@ const status = document.getElementById('status');
 
 let expanded = false;
 let running = false;
-let recording = false;
+let recording = null; // 从按下到转写完成只保留同一次按压，取消后忽略迟到的回复。
 let ignored = null;
 let pointer = null;
 
@@ -32,7 +32,7 @@ function interactiveAt(x, y) {
   });
 }
 function syncIgnore() {
-  if (!pointer) return;
+  if (!pointer || recording?.held) return;
   const next = !interactiveAt(pointer.x, pointer.y);
   if (next === ignored) return;
   ignored = next;
@@ -94,10 +94,23 @@ async function run(text) {
 }
 
 ball.addEventListener('click', () => expand());
-form.addEventListener('submit', (event) => { event.preventDefault(); if (!running) void run(prompt.value); });
-function resetLocal() {
-  recording = false;
+form.addEventListener('submit', (event) => { event.preventDefault(); if (!running && !recording) void run(prompt.value); });
+function clearVoice() {
+  if (!recording) return;
+  clearTimeout(recording.timer);
+  recording = null;
   mic.dataset.listening = 'false';
+  go.disabled = false;
+  syncIgnore();
+}
+function cancelVoice() {
+  if (!recording) return;
+  clearVoice();
+  void call('voice-cancel');
+  setStatus('语音已取消');
+}
+function resetLocal() {
+  clearVoice();
   setRunning(false);
 }
 async function stopEverything() {
@@ -111,70 +124,95 @@ window.addEventListener('keydown', (event) => {
   if (running || recording) { event.preventDefault(); void stopEverything(); return; }
   if (expanded) { event.preventDefault(); collapse(); }
 });
-window.addEventListener('blur', () => { if (!running) collapse(); });
+window.addEventListener('blur', () => {
+  cancelVoice();
+  if (!running) collapse();
+});
 window.addEventListener('pointermove', (event) => {
   pointer = { x: event.clientX, y: event.clientY };
   syncIgnore();
 });
 window.addEventListener('pointerleave', () => {
+  if (recording?.held) return;
   pointer = null;
   ignored = true;
   void call('ignore', true);
 });
 
-// 按住说话：按下开始，松开结束；转写结果只送工作台本地预览，绝不自动启动 pilot。
-function startVoice() {
-  if (recording || running) return;
-  recording = true;
+function showDraft(text, error) {
+  if (running) { setStatus('任务运行中，请先停止或等当前任务结束'); stop.focus(); return; }
+  if (!expanded) expand();
+  if (text) prompt.value = text;
+  try { prompt.focus(); prompt.setSelectionRange(prompt.value.length, prompt.value.length); } catch { /* 忽略 */ }
+  if (error) setStatus(String(error), 'error');
+  else if (text) setStatus('语音草稿已填入，修改后回车执行');
+}
+
+// 按下和松开可能发生在语音引擎启动之前。仅在同一次启动成功后发送一次 finish。
+mic.addEventListener('pointerdown', async (event) => {
+  if (event.button !== 0 || recording || running) return;
+  try { mic.setPointerCapture(event.pointerId); } catch { /* 仍可接收窗口内的松开事件 */ }
+  const session = { pointerId: event.pointerId, held: true, started: call('voice-start') };
+  recording = session;
+  go.disabled = true;
+  setStatus('正在启动麦克风…');
+  const result = await session.started;
+  if (recording !== session) return;
+  if (!result?.ok) {
+    clearVoice();
+    setStatus(String(result?.message || result?.error || '语音暂不可用'), 'error');
+    return;
+  }
+  if (!session.held) return;
   mic.dataset.listening = 'true';
   setStatus('在听…松开后转写进草稿');
-  void call('voice-start').then((result) => {
-    if (result && result.ok) return;
-    recording = false;
-    mic.dataset.listening = 'false';
-    setStatus(String((result && result.error) || '语音暂不可用'), 'error');
+  session.timer = setTimeout(() => {
+    if (recording !== session || !session.held) return;
+    cancelVoice();
+    setStatus('已达到 30 秒上限，请重新按住说话', 'error');
+  }, 30000);
+});
+window.addEventListener('pointerup', async (event) => {
+  const session = recording;
+  if (!session?.held || event.pointerId !== session.pointerId) return;
+  session.held = false;
+  clearTimeout(session.timer);
+  mic.dataset.listening = 'false';
+  pointer = { x: event.clientX, y: event.clientY };
+  syncIgnore();
+  setStatus('正在转写…');
+  const started = await session.started;
+  if (recording !== session || !started?.ok) return;
+  const result = await call('voice-finish');
+  if (recording !== session) return;
+  clearVoice();
+  if (result?.cancelled) { setStatus('已停止'); return; }
+  const text = result?.ok ? String(result.text || '').trim() : '';
+  showDraft(text, text ? null : result?.message || result?.error || '没听清，再试一次');
+});
+for (const name of ['pointercancel', 'lostpointercapture']) {
+  mic.addEventListener(name, (event) => {
+    if (recording?.held && event.pointerId === recording.pointerId) cancelVoice();
   });
 }
-async function finishVoice() {
-  if (!recording) return;
-  recording = false;
-  mic.dataset.listening = 'false';
-  const result = await call('voice-finish');
-  if (result && result.cancelled) { setStatus('已停止'); return; }
-  const text = result && result.ok ? String(result.text || '').trim() : '';
-  if (!text) { setStatus((result && result.error) || '没听清，再试一次', 'error'); return; }
-  if (result && result.routed === 'draft') return; // 草稿已由主进程 overlay-draft 事件填入并设状态
-  setStatus('语音转写未送达悬浮球', 'error');
-}
-mic.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0) return;
-  try { mic.setPointerCapture(event.pointerId); } catch { /* 捕获失败仍可按住 */ }
-  startVoice();
-});
-mic.addEventListener('pointerup', () => { void finishVoice(); });
-mic.addEventListener('pointercancel', () => { void finishVoice(); });
 
 if (api && typeof api.onEvent === 'function') {
   api.onEvent((event) => {
     if (!event || typeof event !== 'object') return;
+    if (event.type === 'overlay-stop') {
+      clearVoice();
+      setStatus('已停止');
+      return;
+    }
     // 运行态只能由真实停止或 pilot 终态改变；入口/草稿事件绝不收起停止按钮。
     if (event.type === 'overlay-focus') {
       if (running) { stop.focus(); return; }
-      recording = false;
-      mic.dataset.listening = 'false';
+      if (recording) return;
       if (!expanded) expand(); else prompt.focus();
       return;
     }
     if (event.type === 'overlay-draft') {
-      const text = typeof event.text === 'string' ? event.text : '';
-      if (running) { setStatus('任务运行中，请先停止或等当前任务结束'); stop.focus(); return; }
-      recording = false;
-      mic.dataset.listening = 'false';
-      if (!expanded) expand();
-      if (text) prompt.value = text;
-      try { prompt.focus(); prompt.setSelectionRange(prompt.value.length, prompt.value.length); } catch { /* 忽略 */ }
-      if (event.error) setStatus(String(event.error), 'error');
-      else if (text) setStatus('语音草稿已填入，修改后回车执行');
+      if (!recording) showDraft(typeof event.text === 'string' ? event.text : '', event.error);
       return;
     }
     if (event.type !== 'pilot') return;

@@ -3,7 +3,7 @@
 // 验证：语音转写只进悬浮球输入框当可编辑草稿（不弹工作台、不自动执行）；
 // 草稿回车 / 打字提交才走模型执行，且授权整次任务；拒绝授权或停止绝不执行；统一 stop 作废迟到结果。
 // 隔离运行：不开麦、不截用户屏、不发网络、不注册系统全局热键（全部注入替身）。
-// 运行：node <主仓 electron>/cli.js <本文件路径>
+// 运行：node <主仓 electron>/cli.js <本文件路径> [<app.asar 或 agents/window.cjs>]
 const { app, BrowserWindow, session, dialog } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -34,15 +34,18 @@ app.setPath('appData', path.join(tmp, 'appdata'));
 app.on('window-all-closed', () => {});
 for (const key of Object.keys(process.env)) if (key.startsWith('NERAL_PILOT_')) delete process.env[key];
 
-const entry = process.argv.find((arg) => arg.endsWith('window.cjs')) || path.join(__dirname, 'window.cjs');
+const archive = process.argv.find((arg) => arg.endsWith('app.asar'));
+const entry = archive ? path.resolve(archive, 'agents', 'window.cjs')
+  : path.resolve(process.argv.find((arg) => arg.endsWith('window.cjs')) || path.join(__dirname, 'window.cjs'));
+console.log('[ball-only] ' + entry);
 const pageUrl = pathToFileURL(path.join(path.dirname(entry), 'index.html')).href;
 
 const voice = {
-  calls: [], finishHandlers: [],
+  calls: [], startHandlers: [], finishHandlers: [],
   async handle(req) {
     const op = req && req.op;
     voice.calls.push(op);
-    if (op === 'start') return { ok: true, listening: true };
+    if (op === 'start') return voice.startHandlers.length ? voice.startHandlers.shift()() : { ok: true, listening: true };
     if (op === 'cancel') return { ok: true, stopped: true };
     if (op === 'status') return { ok: true, listening: false };
     if (op === 'finish') {
@@ -183,12 +186,56 @@ function guardSession(ses) {
     record((await ovDraftState()).value === '悬浮球语音草稿测试' && pilotOps.length === 0 && modelCalls === 0 ? 'PASS' : 'FAIL',
       'mic-voice-draft-in-ball-no-run', JSON.stringify({ pilotOps }));
 
+    // 4b) 模拟冷启动：用户先松手，再收到 start 回复，只能排队一次 finish。
+    const micEvents = (...names) => ovJs(`(() => {
+      for (const name of ${JSON.stringify(names)}) {
+        document.getElementById('mic').dispatchEvent(new PointerEvent(name, { bubbles: true, button: 0, pointerId: 2 }));
+      }
+    })()`);
+    let releaseStart;
+    const fastFrom = voice.calls.length;
+    voice.startHandlers.push(() => new Promise((resolve) => { releaseStart = resolve; }));
+    voice.finishHandlers.push({ ok: true, text: '快速松开的草稿' });
+    await micEvents('pointerdown', 'pointerup', 'lostpointercapture', 'pointerup');
+    await until(() => releaseStart, '等待冷启动');
+    await ovJs('window.neralOverlay.action("ignore", true)'); // 等待前面的 IPC 送达
+    const waited = voice.calls.slice(fastFrom).join() === 'start';
+    releaseStart({ ok: true, listening: true });
+    await until(async () => (await ovDraftState()).value === '快速松开的草稿', '等待快按草稿');
+    record(waited && voice.calls.slice(fastFrom).join() === 'start,finish' && !modelCalls ? 'PASS' : 'FAIL',
+      'mic-release-waits-for-start-once', JSON.stringify(voice.calls.slice(fastFrom)));
+
+    // 4c) 取消正在启动的录音后立即再按。旧 start 迟到不得结束新录音或覆写草稿。
+    let lateStart;
+    const cancelFrom = voice.calls.length;
+    voice.startHandlers.push(() => new Promise((resolve) => { lateStart = resolve; }));
+    await micEvents('pointerdown', 'pointercancel', 'pointerup');
+    await until(() => lateStart && voice.calls.slice(cancelFrom).includes('cancel'), '取消启动中的录音');
+    voice.finishHandlers.push({ ok: true, text: '重新按住后的草稿' });
+    await micEvents('pointerdown');
+    await until(() => ovJs('document.getElementById("mic").dataset.listening === "true"'), '新录音就绪');
+    lateStart({ ok: true, listening: true });
+    await micEvents('pointerup');
+    await until(async () => (await ovDraftState()).value === '重新按住后的草稿', '新录音未被旧请求打断');
+    record(voice.calls.slice(cancelFrom).join() === 'start,cancel,start,finish' && !modelCalls ? 'PASS' : 'FAIL',
+      'mic-cancel-discards-stale-start', JSON.stringify(voice.calls.slice(cancelFrom)));
+
+    // 4d) 启动失败不得发 finish，也不能把机读码当错误文案显示。
+    const errorFrom = voice.calls.length;
+    voice.startHandlers.push(() => ({ ok: false, error: 'voice_timeout', message: '语音服务没有响应，请重试' }));
+    await micEvents('pointerdown', 'pointerup');
+    await until(async () => (await ovDraftState()).tone === 'error', '显示启动失败');
+    const startError = await ovDraftState();
+    record(voice.calls.slice(errorFrom).join() === 'start' && startError.status.includes('没有响应') &&
+      startError.value === '重新按住后的草稿' && !modelCalls ? 'PASS' : 'FAIL',
+      'mic-start-error-preserves-draft', JSON.stringify(startError));
+
     // 5) 识别失败在悬浮球显示错误，不弹窗不执行。
-    voice.finishHandlers.push({ ok: false, error: '麦克风识别超时' });
+    voice.finishHandlers.push({ ok: false, error: 'recognize_timeout', message: '麦克风识别超时' });
     pressHotkey('Control+Alt+Space');
     await sleep(120);
     pressHotkey('Control+Alt+Space');
-    await until(async () => (await ovDraftState()).tone === 'error', '悬浮球显示语音错误');
+    await until(async () => (await ovDraftState()).status.includes('识别超时'), '悬浮球显示语音错误');
     const sErr = await ovDraftState();
     record(sErr.status.includes('识别超时') && pilotOps.length === 0 && companion.states.includes('blocked') ? 'PASS' : 'FAIL',
       'voice-error-on-ball', JSON.stringify({ status: sErr.status, tone: sErr.tone }));

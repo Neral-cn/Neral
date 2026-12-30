@@ -77,9 +77,11 @@ Iroh 可以借助中继建立连接，随后走直连，也可以通过中继转
 
 ### 可选 · 桌面智能操作（悬浮球）
 
+P1.3.1 修复了悬浮球松开后误报“没有听到说话声”的问题。语音使用 Windows 本机中文语音识别器。按住麦克风，等出现“在听”后说话，松开即可检查草稿。识别失败会保留原有文字，按 Esc 可取消本轮语音。
+
 打开协作版后，屏幕上方中央会出现一颗六芒星指针小圆球。它和普通窗口分开绘制，透明区域点击穿透，只有球和展开后的输入条会接收点击。
 
-1. **入口与发起指令。** 主界面顶部导航（项目 / 档案 / 加入一排）和项目左侧导航都有「悬浮球」入口，点击即唤出并展开悬浮球输入框（不弹大面板）；原来工作台里的「桌面操控」弹窗已删除，只保留悬浮球。直接在输入框打字回车即可执行。也可以按住右侧麦克风或按全局说话热键（`Ctrl+Alt+Space`）说话：**语音转写只填进悬浮球当可编辑草稿，改好按回车才执行，绝不自动开始**。Esc 或点别处收起。
+1. **入口与发起指令。** 主界面顶部导航（项目 / 档案 / 加入一排）和项目左侧导航都有「悬浮球」入口，点击即唤出并展开悬浮球输入框（不弹大面板）；原来工作台里的「桌面操控」弹窗已删除，只保留悬浮球。直接在输入框打字回车即可执行。也可以按住右侧麦克风或按已启用的全局说话热键（`Ctrl+Alt+Space`）说话：**语音转写只填进悬浮球当可编辑草稿，改好按回车才执行，绝不自动开始**。Esc 或点别处收起。
 2. **模型配置。** 智能模式直接复用主界面「运行设置 → AI 连接 → 配置 API」里当前账号保存的配置，不需要重复配置；在主界面修改后下一次任务立即生效，无需重启。模型必须能看图。
    临时改用另一套模型时，可以新建 `%APPDATA%\Neral Collaboration\data\agents\pilot.json` 覆盖主界面配置：
 
@@ -112,8 +114,10 @@ Set-Location web
 npm.cmd ci
 npm.cmd run build
 npm.cmd run test:selfhosted
-npm.cmd ci --prefix desktop
+npm.cmd ci --prefix desktop --ignore-scripts
 node desktop/node_modules/electron/install.js
+npm.cmd ci --prefix desktop-collab --ignore-scripts
+node desktop-pet/build.mjs
 node desktop-collab/build-collab.mjs --workspace-release
 ~~~
 

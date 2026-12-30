@@ -1,7 +1,7 @@
 // voice-test.cjs：合成语音闭环集成测试（不打开真人麦克风、不联网、不截屏）。
 // 用法：node native/voice-test.cjs [--dump]
 //
-// 七段闭环（默认模式 = 不传 grammar = 自由听写 + 受限指令文法并行）：
+// 八段闭环（默认模式 = 不传 grammar = 自由听写 + 受限指令文法并行）：
 // A) 识别链路：Huihui zh-CN 合成中文短句 WAV -> MS-2052-80-DESK 离线识别
 //    （识别器直连取原始文本，不经产品阈值）-> 锚点比对，证明中文离线链路可用。
 // B) 默认模式低置信安全：自由文本（闲聊）在默认模式下低于 0.55 时必须拒绝，
@@ -14,9 +14,12 @@
 // F) 纯听写回归（grammar:'dictation'）：五句自由中文仍全部低置信被拒，
 //    证明关掉指令文法后行为与旧版听写一致。
 // G) 麦克风全程未打开（WAV 输入，status.input 只允许 none/wav）；临时文件退出清理。
+// H) 用合成 WAV 代替默认录音设备，真实走 start / RecognizeAsync / finish 和取消恢复。
 'use strict';
 
+const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -139,6 +142,74 @@ function checkInvariants(label, result) {
     if (typeof result.error !== 'string') fail(label + ' 失败但无 error 码');
     if (typeof result.message !== 'string' || !/[\u4e00-\u9fa5]/.test(result.message))
       fail(label + ' 失败缺少中文可读 message: ' + JSON.stringify(result));
+  }
+}
+
+// recognizeWav 使用同步识别，覆盖不到按住说话时的异步回调与状态交接。
+// 只在临时副本替换唯一的输入设备调用，沿用原有 JSON 行协议及构建脚本。
+async function checkLiveSession(wav, phrase) {
+  const device = /\bSetInputToDefaultAudioDevice\s*\(\s*\)/g;
+  assert.equal(voiceSource.match(device)?.length, 1, '默认录音设备应只有一个入口');
+  assert.doesNotMatch(voiceSource, /NERAL_TEST_WAV/, '正式版本不能引入测试输入');
+  const source = voiceSource.replace(device, 'SetInputToWaveFile(Environment.GetEnvironmentVariable("NERAL_TEST_WAV"))');
+  assert.doesNotMatch(source, /\bSetInputToDefaultAudioDevice\s*\(/, '临时测试版本仍有录音设备调用');
+
+  const dir = fs.mkdtempSync(path.join(room, 'live-'));
+  try {
+    const script = path.join(dir, 'build-voice.cjs');
+    fs.copyFileSync(path.join(NATIVE, 'build-voice.cjs'), script);
+    fs.writeFileSync(path.join(dir, 'Voice.cs'), source);
+    const build = spawnSync(process.execPath, [script], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    assert.equal(build.status, 0, '编译语音测试副本失败: ' + (build.error || build.stdout + build.stderr));
+
+    // 上面合成的单声道 PCM 为 16 kHz × 16 bit，即每毫秒 32 字节。
+    // 按住说话时等整句输入后再松开，避免 finish 主动停止尚未读完的识别。
+    const holdMs = Math.ceil(fs.statSync(wav).size / 32) + 1500;
+    async function run(inputFile, steps) {
+      const live = createVoice({ dir });
+      const previous = process.env.NERAL_TEST_WAV;
+      process.env.NERAL_TEST_WAV = inputFile;
+      try {
+        for (const [i, [request, expected]] of steps.entries()) {
+          if (request.op === 'finish' && expected.ok) await delay(holdMs);
+          const reply = await live.voice(request);
+          const label = '异步语音第 ' + (i + 1) + ' 步 ' + request.op + ': ' + JSON.stringify(reply);
+          assert.partialDeepStrictEqual(reply, expected, label);
+          if (request.op === 'status') assert.ok(['none', 'null'].includes(reply.input), label);
+          if (request.op === 'finish' && reply.ok) {
+            assert.ok(reply.text?.includes(phrase) && reply.confidence >= THRESHOLD, label);
+          }
+        }
+      } finally {
+        if (previous === undefined) delete process.env.NERAL_TEST_WAV;
+        else process.env.NERAL_TEST_WAV = previous;
+        live.dispose();
+      }
+    }
+
+    const start = { op: 'start' }, muted = { op: 'start', mic: false };
+    const finish = { op: 'finish' }, status = { op: 'status' };
+    const started = { ok: true, listening: true }, idle = { ok: true, listening: false };
+    const recognized = { ok: true, action: 'status', executable: true };
+    const silent = { ok: false, error: 'no_speech' };
+    const noSession = { ok: false, error: 'not_listening' };
+
+    // 不存在的文件会让任何意外的默认设备初始化失败，即使随后立即关麦。
+    await run(path.join(dir, 'absent.wav'), [
+      [muted, started], [status, { ...started, input: 'null' }], [finish, silent],
+    ]);
+
+    // 同一进程连续识别、取消、禁麦再恢复，检查延迟回调不会污染下一轮。
+    await run(wav, [
+      [start, started], [finish, recognized], [status, idle], [finish, noSession],
+      [start, started], [{ op: 'cancel' }, { ok: true, stopped: true }], [status, idle],
+      [finish, noSession],
+      [muted, started], [finish, silent],
+      [start, started], [finish, recognized], [status, idle],
+    ]);
+    console.log('[voice-test] 闭环H PASS: 两轮异步识别「' + phrase + '」，禁麦、取消和恢复正常');
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 8 });
   }
 }
 
@@ -267,12 +338,13 @@ const summary = { accepted: 0, rejected: [], dictationPassed: [] };
   console.log('[voice-test] 麦克风未打开（status.input=' + finalStatus.input + '）');
 
   api.dispose();
+  await checkLiveSession(wavC, phraseC);
   if (dump) {
     console.log('[voice-test] --dump: WAV 保留于 ' + dump);
   } else {
     fs.rmSync(room, { recursive: true, force: true });
   }
-  console.log('VOICE-TEST PASS: 七段闭环全过（A 链路 / B 默认低置信拒绝 / C 默认指令正例 / ' +
-    'D 十句真实目标 / E 闲聊不执行 / F 纯听写回归 / G 未开麦），阈值 0.55 未动');
+  console.log('VOICE-TEST PASS: 八段闭环全过（A 链路 / B 默认低置信拒绝 / C 默认指令正例 / ' +
+    'D 十句真实目标 / E 闲聊不执行 / F 纯听写回归 / G 未开麦 / H 异步识别与取消恢复），阈值 0.55 未动');
   process.exit(0);
 })().catch(error => fail(error && error.stack ? error.stack : String(error)));

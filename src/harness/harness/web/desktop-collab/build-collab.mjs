@@ -30,6 +30,8 @@ function fail(message) {
 }
 
 function patchServer(source) {
+  // Windows 检出可能使用 CRLF，多行补丁按 LF 匹配。
+  source = source.replaceAll('\r\n', '\n');
   const distNeedle = `  const dist = config.webRoot
     ? path.resolve(config.webRoot)
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');`;
@@ -60,6 +62,7 @@ function patchServer(source) {
 }
 
 function patchPasswords(source) {
+  source = source.replaceAll('\r\n', '\n');
   const needle = "import { argon2, createHash, randomBytes, timingSafeEqual } from 'node:crypto';";
   if (!source.includes(needle)) fail('passwords.mjs 的 crypto 导入与预期不一致');
   return source.replace(needle, `import * as __nodeCrypto from 'node:crypto';
