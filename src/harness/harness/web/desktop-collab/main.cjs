@@ -400,6 +400,18 @@ ipcMain.handle('neral:open-agents', (event, context) => {
   return openAgents(checked.value);
 });
 
+// 主界面「悬浮球」入口：只唤出顶部悬浮球输入框，不打开多智能体工作台窗口。
+ipcMain.handle('neral:open-floating-ball', (event) => {
+  const contents = win?.webContents;
+  if (!contents || stopping || silent || event.sender !== contents ||
+      !event.senderFrame || event.senderFrame !== contents.mainFrame) return false;
+  try {
+    if (new URL(event.senderFrame.url).origin !== new URL(localUrl).origin) return false;
+  } catch { return false; }
+  localAgents ??= require('./agents/window.cjs').createWorkbench(path.join(dataDir,'agents'), iconPath());
+  return typeof localAgents.openOverlay === 'function' && localAgents.openOverlay();
+});
+
 // 项目数据更新只替换快照，不主动弹窗；清空（null）用于退项目、退出登录或导航离开。
 ipcMain.handle('neral:agents-context', (event, context) => {
   const contents = win?.webContents;

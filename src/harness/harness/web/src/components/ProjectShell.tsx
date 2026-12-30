@@ -37,6 +37,7 @@ declare global {
   interface Window {
     neralDesktop?: {
       openAgents: (context?: AgentProjectSnapshot | null) => Promise<boolean>;
+      openFloatingBall?: () => Promise<boolean>;
       setAgentsContext?: (context: AgentProjectSnapshot | null) => Promise<boolean>;
       // 读本机已批准的同版本交付摘要；主进程会弹原生确认框，取消或失配时为 null。
       readDelivery?: (projectId: string, taskId: string, rev: number) => Promise<AgentDelivery | null>;
@@ -217,6 +218,10 @@ export function ProjectShell({ projectId, tab, children }: { projectId: string; 
               ) : (
                 <Link key={key} to={base + suffix} className={tab === key ? 'on' : undefined} aria-current={tab === key ? 'page' : undefined}>{tr(label, {overview:'Workspace',tasks:'Tasks',plan:'Plan',files:'Files',team:'Team',events:'Activity'}[key])}</Link>
               ))}
+              {window.neralDesktop?.openFloatingBall ? (
+                <button type="button" onClick={() => { void window.neralDesktop?.openFloatingBall?.(); }}
+                  title={tr('唤出顶部悬浮球输入或语音指令', 'Open the floating control ball')}>{tr('悬浮球', 'Floating ball')}</button>
+              ) : null}
             </nav>
             <DirectoryPanel allowAttach={(isMock || isSelfHosted) && tab === 'overview'} />
             {others.length ? (

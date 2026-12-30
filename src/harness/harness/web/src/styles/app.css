@@ -40,7 +40,7 @@ a.outline, a.quiet, a.solid, a.taskBtn, a.projectlink, a.wb-project-link, a.wb-t
 /* ---------- 顶部导航与全局页面 ---------- */
 .mast a { font-size: clamp(18px, 1.5vw, 26px); line-height: 1.55; letter-spacing: 0.07em; padding: 1px 0; white-space: nowrap; }
 .mast nav { flex-wrap: wrap; justify-content: flex-end; }
-.mast button.login { white-space: nowrap; }
+.mast button.login, .mast button.ball-entry { white-space: nowrap; }
 .mast .wordmark { display: block; padding: 0; }
 .mast .wordmark img { display: block; width: 112px; height: auto; }
 .mast button.login { font-size: clamp(15px, 1.2vw, 19px); }

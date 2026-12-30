@@ -75,14 +75,9 @@ function createWorkbench(root, icon, deps = {}) {
     }
     return false;
   }
-  // 语音只产草稿：唤起工作台后交给本地预览（voice-draft），绝不在这里启动 pilot 或任何执行。
-  async function deliverVoiceDraft(text, error) {
-    const payload = { type: 'voice-draft', text: typeof text === 'string' ? text : '' };
-    if (error) payload.error = String(error);
-    if (!(await focusWorkbench())) return false;
-    if (!win || win.isDestroyed() || win.webContents.isLoading() || win.webContents.getURL() !== page) return false;
-    sendWorkbench(payload);
-    return true;
+  // 语音只产悬浮球草稿：填进顶部悬浮球输入框供用户修改后回车，不弹工作台、不自动执行。
+  function deliverVoiceDraft(text, error) {
+    return Boolean(overlay && overlay.deliverDraft(text, error));
   }
   async function onCompanionIntent(intent) {
     if (!['voice','desktop','stop'].includes(intent)) return;
@@ -104,6 +99,28 @@ function createWorkbench(root, icon, deps = {}) {
     });
     return answer.response === 1;
   }
+  // 模型 API：pilot.json 作显式覆盖；否则复用主界面「AI 连接」保存的配置；最后由 pilot 读环境变量。
+  const workbenchDataDir = path.dirname(root);
+  function readPilotJson() {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8'));
+      if (parsed && parsed.baseUrl && parsed.apiKey && parsed.model) return parsed;
+    } catch { /* 没有或用的是主界面配置 */ }
+    return null;
+  }
+  function readAppAiConfig() {
+    try {
+      if (!serverModule || typeof serverModule.readHostAiConfig !== 'function') return null;
+      const row = serverModule.readHostAiConfig({ dataDir: workbenchDataDir, dbFile: path.join(workbenchDataDir, 'db.sqlite') });
+      if (!row || !row.baseUrl || !row.model || !row.key) return null;
+      let baseUrl = String(row.baseUrl);
+      if (row.provider === 'gemini' && !/\/openai\/?$/.test(baseUrl)) {
+        baseUrl = baseUrl.replace(/\/+$/, '') + '/v1beta/openai';
+      }
+      return { baseUrl, apiKey: row.key, model: row.model };
+    } catch { return null; }
+  }
+  function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
   const desktop = Object.hasOwn(deps, 'desktop') ? deps.desktop : (desktopModule?.createDesktop ? desktopModule.createDesktop({
     dir: embeddedRuntime,
     confirm: confirmDesktop,
@@ -217,30 +234,7 @@ function createWorkbench(root, icon, deps = {}) {
     return answer.response === 1;
   }
   try {
-    // 模型 API：pilot.json 作为显式覆盖；否则实时复用主界面「AI 连接」里保存的配置；
-    // 都没有时由 pilot 读环境变量。config 是函数，任务开始时才读取，改了配置不用重启。
-    const dataDir = path.dirname(root);
-    function readPilotJson() {
-      try {
-        const parsed = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8'));
-        if (parsed && parsed.baseUrl && parsed.apiKey && parsed.model) return parsed;
-      } catch { /* 没有或用的是主界面配置 */ }
-      return null;
-    }
-    function readAppAiConfig() {
-      try {
-        if (!serverModule || typeof serverModule.readHostAiConfig !== 'function') return null;
-        const row = serverModule.readHostAiConfig({ dataDir, dbFile: path.join(dataDir, 'db.sqlite') });
-        if (!row || !row.baseUrl || !row.model || !row.key) return null;
-        let baseUrl = String(row.baseUrl);
-        // Gemini 的 OpenAI 兼容入口挂在 /v1beta/openai，主界面存的是站点根地址。
-        if (row.provider === 'gemini' && !/\/openai\/?$/.test(baseUrl)) {
-          baseUrl = baseUrl.replace(/\/+$/, '') + '/v1beta/openai';
-        }
-        return { baseUrl, apiKey: row.key, model: row.model };
-      } catch { return null; }
-    }
-    function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
+    // config 是函数，任务开始时才读取，主界面改了 API 不用重启。
     pilot = pilotModule?.createPilot ? pilotModule.createPilot({
       dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config: pilotConfig, ...(deps.pilotOptions || {}),
     }) : null;
@@ -379,12 +373,9 @@ function createWorkbench(root, icon, deps = {}) {
     win.once('closed', () => {
       embedded.clear();
       win = null; selected = null;
-      // 工作台关闭时立刻中断桌面执行与语音采集，避免后台自动执行。
-      Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
-      Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
-      Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
+      // 工作台关闭只停执行与采集，顶部悬浮球常驻保留。
+      stopAll();
       Promise.resolve(freefall.stop()).catch(()=>{});
-      cleanupSwarm();
     });
     win.loadURL(page).catch(error => dialog.showErrorBox('本地智能体加载失败',error.message));
   }
@@ -533,7 +524,12 @@ function createWorkbench(root, icon, deps = {}) {
       throw error;
     }
   }
-  return { show, setContext, readDelivery:team.readDelivery, async dispose() {
+  function openOverlay() {
+    if (closing || swarmCleaned || !overlay) return false;
+    overlay.focusInput();
+    return true;
+  }
+  return { show, setContext, openOverlay, readDelivery:team.readDelivery, async dispose() {
     closing = true;
     await Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
     await Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});

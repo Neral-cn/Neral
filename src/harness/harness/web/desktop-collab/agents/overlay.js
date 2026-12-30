@@ -127,7 +127,7 @@ function startVoice() {
   if (recording || running) return;
   recording = true;
   mic.dataset.listening = 'true';
-  setStatus('在听…松开转写到工作台预览');
+  setStatus('在听…松开后转写进草稿');
   void call('voice-start').then((result) => {
     if (result && result.ok) return;
     recording = false;
@@ -143,8 +143,8 @@ async function finishVoice() {
   if (result && result.cancelled) { setStatus('已停止'); return; }
   const text = result && result.ok ? String(result.text || '').trim() : '';
   if (!text) { setStatus((result && result.error) || '没听清，再试一次', 'error'); return; }
-  prompt.value = text;
-  setStatus('已送工作台预览，不会自动执行');
+  if (result && result.routed === 'draft') return; // 草稿已由主进程 overlay-draft 事件填入并设状态
+  setStatus('语音转写未送达悬浮球', 'error');
 }
 mic.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
@@ -157,7 +157,22 @@ mic.addEventListener('pointercancel', () => { void finishVoice(); });
 if (api && typeof api.onEvent === 'function') {
   api.onEvent((event) => {
     if (!event || typeof event !== 'object') return;
+    if (event.type === 'overlay-focus') {
+      resetLocal();
+      if (!expanded) expand(); else prompt.focus();
+      return;
+    }
     if (event.type === 'overlay-stop') { resetLocal(); setStatus('已停止'); return; }
+    if (event.type === 'overlay-draft') {
+      const text = typeof event.text === 'string' ? event.text : '';
+      resetLocal();
+      if (!expanded) expand();
+      if (text) prompt.value = text;
+      try { prompt.focus(); prompt.setSelectionRange(prompt.value.length, prompt.value.length); } catch { /* 忽略 */ }
+      if (event.error) setStatus(String(event.error), 'error');
+      else if (text) setStatus('语音草稿已填入，修改后回车执行');
+      return;
+    }
     if (event.type !== 'pilot') return;
     switch (event.phase) {
       case 'start': setStatus('开始：' + String(event.detail || '')); break;

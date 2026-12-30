@@ -11,6 +11,7 @@ function snapshot(context) {
 if (process.isMainFrame && ['http:', 'https:'].includes(location.protocol)) {
   contextBridge.exposeInMainWorld('neralDesktop', {
     openAgents: async (context) => navigator.userActivation.isActive && ipcRenderer.invoke('neral:open-agents', snapshot(context)),
+    openFloatingBall: async () => navigator.userActivation.isActive && ipcRenderer.invoke('neral:open-floating-ball'),
     // 数据更新时同步；null 表示退项目、退出登录或导航离开。
     setAgentsContext: async (context) => ipcRenderer.invoke('neral:agents-context', snapshot(context)),
     // 只读本机已批准的同版本交付摘要；主进程校验与弹框同意后才回传，否则 null。
