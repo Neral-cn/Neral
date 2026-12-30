@@ -272,10 +272,16 @@ function consentSummary(endpoint, steps) {
     '智能模式：每一轮都会截取全屏，并发送给下面的模型服务。',
     `接收端：${where}，模型 ${model}`,
     '截图范围：全屏。画面里可能包含其他窗口、通知、聊天记录和输入框中的敏感内容。',
-    `操作方式：模型给出动作后由本机逐步执行，最多 ${steps} 步；点「停止」可随时中断。`,
+    `操作方式：模型给出动作后由本机逐步执行，最多 ${steps} 步；点「停止」可随时中断整次任务。`,
     '停止或拒绝之后不再截图，也不再调用模型。',
-    '只有点「允许」之后才会截第一张图。',
+    '只有点「授权整次任务」之后才会截第一张图。',
   ].join('\n');
+}
+
+// 授权正文：用户必须有地方看到自己到底让它做什么，所以指令原文放在最前面，
+// 再换行接机器可读的接收端与范围说明。
+function consentText(instruction, endpoint, steps) {
+  return '将在本机执行：' + String(instruction).trim() + '\n\n' + consentSummary(endpoint, steps);
 }
 
 function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invoke } = {}) {
@@ -356,7 +362,7 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
       state('wait');
       let verdict = false;
       try {
-        verdict = await confirm({ summary: consentSummary(endpoint, steps), title: '允许智能模式？' });
+        verdict = await confirm({ summary: consentText(instruction, endpoint, steps), title: '授权整次任务？' });
       } catch {
         verdict = false;
       }
@@ -544,5 +550,6 @@ module.exports = {
   endpointOf,
   configFingerprint,
   consentSummary,
+  consentText,
   NOT_CONFIGURED,
 };

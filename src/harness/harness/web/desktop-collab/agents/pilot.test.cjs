@@ -353,6 +353,49 @@ test('config 可以是函数：每次查询都重新读取，配置变化立即�
   }
 });
 
+test('授权文案以用户指令开头，完整保留任务内容', async () => {
+  const runtime = fakeRuntime();
+  const provider = endpointProvider(['done']);
+  let seen = null;
+  const instruction = '把浏览器里那个表格的第二列复制到记事本里，然后保存';
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async (info) => { seen = info; return false; },
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+  const out = await pilot.handle({ op: 'run', instruction });
+  assert.equal(out.ok, false);
+
+  // 第一行必须是「将在本机执行：」+ 指令原文，否则用户看不到要授权的是什么。
+  assert.equal(seen.summary.startsWith('将在本机执行：' + instruction), true, '摘要必须以指令开头');
+  assert.ok(seen.summary.includes(instruction), '必须保留完整指令');
+  // 指令之后仍要有接收端与范围说明。
+  assert.match(seen.summary, /接收端：https:\/\/api\.example\.com:443/);
+  assert.match(seen.summary, /全屏/);
+  assert.match(seen.summary, /授权整次任务/);
+  assert.equal(seen.title, '授权整次任务？', '标题要与实际按钮一致');
+  pilot.dispose();
+});
+
+test('摘要里不再出现含糊的「允许」按钮说法', async () => {
+  const runtime = fakeRuntime();
+  const provider = endpointProvider(['done']);
+  let summary = '';
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async (info) => { summary = info.summary; return false; },
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+  await pilot.handle({ op: 'run', instruction: '做事' });
+  assert.ok(!/点「允许」/.test(summary), '不应再说「允许」');
+  assert.match(summary, /点「授权整次任务」之后才会截第一张图/);
+  pilot.dispose();
+});
+
 // ---- P1.3：先授权，后截图 ----
 
 // 带脱敏端点的假 provider：证明文案里能显示接收端，且模型调用可计数。
