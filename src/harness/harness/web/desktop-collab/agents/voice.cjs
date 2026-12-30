@@ -4,14 +4,17 @@
 // 返回 { voice(req), dispose() }，对接统一接口 window.neralAgents.voice：
 //   {op:'start'}   -> {ok:true,listening:true}   立即返回，麦克风此刻才打开
 //   {op:'finish'}  -> {ok:true,text,confidence}  用户松开后取转写
+//                    （grammar:'commands' 时额外带 action/object，供宿主预览授权）
 //   {op:'cancel'}  -> {ok:true,stopped:true}      取消并关麦
-//   {op:'status'}  -> {ok:true,listening:bool}
-// 失败 {ok:false,error}。
+//   {op:'status'}  -> {ok:true,listening:bool,input:'none|mic|null|wav'}
+// 失败 {ok:false,error,message}：error 是稳定机读码（兼容旧调用），
+// message 是中文可读说明（含"听到什么/置信度多少"），便于用户改字重说。
 //
 // 安全边界：
-// - 只有显式 start 才开麦（用户按住说话的宿主语义）；finish/cancel/超时/退出关麦。
+// - 只有显式 start 且未传 mic:false 才开麦；finish/cancel/超时/退出关麦。
 // - 不落盘、不联网（Voice.exe 为 System.Speech 桌面引擎，全离线）。
-// - 低置信返回错误，绝不产出可自动执行的结果。
+// - 低置信返回错误（0.55 阈值固定，任何路径都不下调），绝不产出可执行结果；
+//   指令通道即使置信度高也只回报 action/object，执行权在宿主授权环节。
 // - Voice.exe 崩溃/缺失：报错不重试拉起麦克风；dispose 保证子进程退出。
 'use strict';
 
@@ -20,6 +23,41 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 const OPS = new Set(['start', 'finish', 'cancel', 'status']);
+
+// 中文可读错误（与 native/Voice.cs 的文案保持一致；机读码不变）。
+const MESSAGES = Object.freeze({
+  request_invalid: '语音请求格式不对，请重试',
+  op_unknown: '不认识的语音操作',
+  busy: '上一条语音还在处理，请稍等再说',
+  voice_timeout: '语音服务没有响应，请重试',
+  voice_write_failed: '语音服务连接中断，请重试',
+  voice_unreachable: '语音服务没有响应，请重试',
+  voice_exited: '语音服务意外退出，请重试',
+  bad_response: '语音服务返回了无法解析的结果，请重试',
+  disposed: '语音服务已关闭，请重新打开',
+  wav_path_invalid: '音频路径不合法（需要绝对路径）',
+  wav_missing: '找不到要识别的音频文件',
+  no_speech: '没有听到说话声，请按住说话键再说一次',
+  not_listening: '现在没有在录音，请先按住说话键再松开',
+  recognize_timeout: '识别超时，请靠近麦克风、说短一点再说一次',
+  unmatched_command: '听到了声音，但没听出要做什么；可以说“暂停任务”“查看进度”这样的短句',
+  low_confidence: '没听清，请再说一次',
+});
+
+function describeError(code) {
+  return MESSAGES[code] || '语音识别失败，请再说一次';
+}
+
+// 补齐中文 message（子进程已带 message 时保留它，更具体）。
+function withMessage(response) {
+  if (!response || typeof response !== 'object') return response;
+  if (response.ok === true || typeof response.message === 'string') return response;
+  return { ...response, message: describeError(response.error) };
+}
+
+function fail(code, extra) {
+  return { ok: false, error: code, message: describeError(code), ...(extra || {}) };
+}
 
 function createVoice({ dir } = {}) {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw new TypeError('dir required (absolute)');
@@ -47,12 +85,12 @@ function createVoice({ dir } = {}) {
         if (!line) continue;
         let value;
         try { value = JSON.parse(line); }
-        catch { value = { ok: false, error: 'bad_response' }; }
+        catch { value = fail('bad_response'); }
         const waiter = pending;
         pending = null;
         if (waiter) {
           clearTimeout(waiter.timer);
-          waiter.resolve(value);
+          waiter.resolve(withMessage(value));
         }
       }
     });
@@ -61,7 +99,7 @@ function createVoice({ dir } = {}) {
       pending = null;
       if (waiter) {
         clearTimeout(waiter.timer);
-        waiter.resolve({ ok: false, error });
+        waiter.resolve(fail(error));
       }
       child = null;
     };
@@ -75,21 +113,24 @@ function createVoice({ dir } = {}) {
     return new Promise(resolve => {
       let proc;
       try { proc = ensureChild(); }
-      catch (error) { return resolve({ ok: false, error: error.message }); }
+      catch (error) {
+        const code = String(error.message || '').startsWith('disposed') ? 'disposed' : 'voice_unreachable';
+        return resolve(fail(code));
+      }
       if (pending) {
         // 串行协议：上一次请求未回（如长识别）时拒绝并发。
-        return resolve({ ok: false, error: 'busy' });
+        return resolve(fail('busy'));
       }
       const timer = setTimeout(() => {
         pending = null;
-        resolve({ ok: false, error: 'voice_timeout' });
+        resolve(fail('voice_timeout'));
       }, 30000);
       pending = { resolve, timer };
       try { proc.stdin.write(line + '\n'); }
       catch (error) {
         pending = null;
         clearTimeout(timer);
-        resolve({ ok: false, error: 'voice_write_failed' });
+        resolve(fail('voice_write_failed'));
       }
     });
   }
@@ -101,21 +142,21 @@ function createVoice({ dir } = {}) {
       return this.voice(req);
     },
 
-    // window.neralAgents.voice(req) -> Promise<{ok,text?,error?}>
+    // window.neralAgents.voice(req) -> Promise<{ok,text?,error?,message?}>
     async voice(req) {
-      if (!req || typeof req !== 'object' || Array.isArray(req)) return { ok: false, error: 'request_invalid' };
+      if (!req || typeof req !== 'object' || Array.isArray(req)) return fail('request_invalid');
       const { op } = req;
-      if (typeof op !== 'string' || !OPS.has(op)) return { ok: false, error: 'op_unknown' };
-      // mic:false 禁麦模式（测试）与 grammar:'commands' 指令词表透传给子进程；
-      // 阈值固定在子进程内，调用方不可调低。
+      if (typeof op !== 'string' || !OPS.has(op)) return fail('op_unknown');
+      // mic:false 禁麦模式（测试）与 grammar:'commands' 指令文法透传给子进程；
+      // 阈值固定在子进程内（0.55），调用方不可调低。
       return request(JSON.stringify({ op, mic: req.mic, grammar: req.grammar }));
     },
 
     // WAV 离线识别（测试路径）：不经 window.neralAgents 暴露给用户流程，
     // 供 voice.test.cjs / voice-test.cjs 用合成语音做闭环测试，不碰麦克风。
     async recognizeWav(wavPath, options = {}) {
-      if (typeof wavPath !== 'string' || !path.isAbsolute(wavPath)) return { ok: false, error: 'wav_path_invalid' };
-      if (!fs.existsSync(wavPath)) return { ok: false, error: 'wav_missing' };
+      if (typeof wavPath !== 'string' || !path.isAbsolute(wavPath)) return fail('wav_path_invalid');
+      if (!fs.existsSync(wavPath)) return fail('wav_missing');
       return request(JSON.stringify({ op: 'recognize', wav: wavPath, grammar: options.grammar }));
     },
 
@@ -125,7 +166,7 @@ function createVoice({ dir } = {}) {
       pending = null;
       if (waiter) {
         clearTimeout(waiter.timer);
-        waiter.resolve({ ok: false, error: 'disposed' });
+        waiter.resolve(fail('disposed'));
       }
       if (child && child.exitCode === null) {
         try { child.stdin.end(); } catch { /* stdin 已关 */ }
@@ -140,4 +181,4 @@ function createVoice({ dir } = {}) {
   };
 }
 
-module.exports = { createVoice, OPS };
+module.exports = { createVoice, OPS, describeError, MESSAGES };

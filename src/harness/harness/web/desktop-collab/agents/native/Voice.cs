@@ -26,9 +26,56 @@ namespace NeralVoice
 {
     internal static class Program
     {
-        private const double MinConfidence = 0.55;          // 低置信不产出
+        private const double MinConfidence = 0.55;          // 低置信不产出（产品阈值，任何路径都不得下调）
         private const int NoInputTimeoutMs = 6000;         // 开麦后无语音自动停
         private const int MaxSessionMs = 30000;             // 单次按住说话总上限
+
+        // ---- 中文可读错误（便于用户改字；error 码保持不变供程序判定）----
+        private static string ChineseMessage(string code, string heard, double confidence)
+        {
+            switch (code)
+            {
+                case "low_confidence":
+                    return string.Format(CultureInfo.InvariantCulture,
+                        "没听清（听到「{0}」，置信度 {1:0.##} 低于 {2:0.##}），请再说一次",
+                        heard == null ? "空" : heard, confidence, MinConfidence);
+                case "no_speech":
+                    return "没有听到说话声，请按住说话键再说一次";
+                case "not_listening":
+                    return "现在没有在录音，请先按住说话键再松开";
+                case "recognize_timeout":
+                    return "识别超时，请靠近麦克风、说短一点再说一次";
+                case "unmatched_command":
+                    return string.Format(CultureInfo.InvariantCulture,
+                        "听到「{0}」，但没听出要做什么；可以说“暂停任务”“查看进度”这样的短句",
+                        heard == null ? "空" : heard);
+                case "wav_missing":
+                    return "找不到要识别的音频文件";
+                case "wav_path_invalid":
+                    return "音频路径不合法（需要绝对路径）";
+                case "disposed":
+                    return "语音服务已关闭，请重新打开";
+                case "busy":
+                    return "上一条语音还在处理，请稍等再说";
+                case "voice_timeout":
+                case "voice_exited":
+                case "voice_unreachable":
+                    return "语音服务没有响应，请重试";
+                default:
+                    return "语音识别失败，请再说一次";
+            }
+        }
+
+        // 失败响应统一带 message（中文可读）；heard 便于用户知道被听成了什么。
+        private static string Fail(string code, string heard, double confidence)
+        {
+            return JsonObject(
+                "ok", "false",
+                "error", JsonString(code),
+                "confidence", JsonNumber(confidence),
+                "heard", JsonString(heard == null ? string.Empty : heard),
+                "message", JsonString(ChineseMessage(code, heard, confidence)));
+        }
 
         // ---- 极简 JSON ----
         private static object ParseJson(string s)
@@ -181,6 +228,11 @@ namespace NeralVoice
             public ManualResetEvent ResultArrived;
             public Timer TimeoutTimer;
             public bool UsingMic;
+            // 输入通道：none | null | mic | wav。产品语义要求"麦克风只在显式 start
+            // 且 mic 未禁用时打开"，状态里暴露出来便于测试断言从未开麦。
+            public string InputMode = "none";
+            // 当前会话使用的文法名（commands=自然指令文法；null=自由听写）。
+            public string Grammar;
 
             public void StopListen()
             {
@@ -228,7 +280,7 @@ namespace NeralVoice
                 }
                 finally { state.Listening = false; state.ResultArrived.Set(); }
             };
-            if (useMic) state.Engine.SetInputToDefaultAudioDevice();
+            if (useMic) { state.Engine.SetInputToDefaultAudioDevice(); state.InputMode = "mic"; }
             // WAV 模式不调用 SetInputToDefaultAudioDevice：麦克风保持关闭。
             return state;
         }
@@ -315,22 +367,30 @@ namespace NeralVoice
                 //（引擎无输入时 RecognizeAsync 会抛错，因此跳过采集启动）。
                 object micObj;
                 bool mic = !request.TryGetValue("mic", out micObj) || !(micObj is bool) || (bool)micObj;
+                // 文法先于采集就绪：mic 路径若先 RecognizeAsync 再载文法，会漏掉开头的话。
+                // grammar:'commands' = 自然指令文法（受限，置信度高）；未传则自由听写。
+                object grammarObj;
+                string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
+                state.Grammar = grammarName;
+                if (grammarName == "commands") LoadCommandsGrammar(state.Engine, true);
                 if (mic)
                 {
-                    state.Engine.RecognizeAsync(RecognizeMode.Single); // 麦克风此刻才打开
+                    // 引擎若由 BuildEngine(true) 创建，输入已是默认麦克风；避免重复设置。
+                    if (state.InputMode != "mic")
+                    {
+                        state.Engine.SetInputToDefaultAudioDevice(); // 显式 start + mic 未禁用：这一刻才开麦
+                        state.InputMode = "mic";
+                    }
+                    state.Engine.RecognizeAsync(RecognizeMode.Single);
                 }
                 else
                 {
                     state.Engine.SetInputToNull(); // 显式清输入：麦克风保持关闭
+                    state.InputMode = "null";
                     // 无输入模式：立刻置结果事件，finish 走 no_speech 语义。
                     state.GotResult = false;
                     state.ResultArrived.Set();
                 }
-                // grammar:'commands' 加载本地指令词表（常用中文指令短语），
-                // 词语法对受限短语集的置信度显著高于自由听写——产品阈值不变。
-                object grammarObj;
-                string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
-                if (grammarName == "commands") LoadCommandsGrammar(state.Engine, true);
                 state.Listening = true;
                 if (state.TimeoutTimer != null) state.TimeoutTimer.Dispose();
                 VoiceState captured = state;
@@ -345,21 +405,20 @@ namespace NeralVoice
             if (op == "finish")
             {
                 if (!state.Listening && !state.GotResult)
-                    return "{\"ok\":false,\"error\":\"not_listening\"}";
+                    return Fail("not_listening", null, 0);
                 if (!state.ResultArrived.WaitOne(MaxSessionMs))
                 {
                     state.StopListen();
-                    return "{\"ok\":false,\"error\":\"recognize_timeout\"}";
+                    return Fail("recognize_timeout", null, 0);
                 }
                 if (state.TimeoutTimer != null) { state.TimeoutTimer.Dispose(); state.TimeoutTimer = null; }
                 state.Listening = false;
                 if (!state.GotResult || string.IsNullOrEmpty(state.RecognizedText))
-                    return "{\"ok\":false,\"error\":\"no_speech\"}";
+                    return Fail("no_speech", null, 0);
+                // 低置信：不产出可执行结果，返回中文可读错误（含听到的文字，便于改字）。
                 if (state.Confidence < MinConfidence)
-                    return JsonObject("ok", "false", "error", JsonString("low_confidence"),
-                        "confidence", JsonNumber(state.Confidence));
-                return JsonObject("ok", "true", "text", JsonString(state.RecognizedText),
-                    "confidence", JsonNumber(state.Confidence));
+                    return Fail("low_confidence", state.RecognizedText, state.Confidence);
+                return Accepted(state.RecognizedText, state.Confidence, state.Grammar == "commands");
             }
 
             if (op == "cancel")
@@ -374,7 +433,8 @@ namespace NeralVoice
 
             if (op == "status")
             {
-                return JsonObject("ok", "true", "listening", state.Listening ? "true" : "false");
+                return JsonObject("ok", "true", "listening", state.Listening ? "true" : "false",
+                    "input", JsonString(state.InputMode));
             }
 
             if (op == "recognize")
@@ -388,20 +448,20 @@ namespace NeralVoice
                 VoiceState wavState = BuildEngine(false);
                 try
                 {
-                    // grammar:'commands' 指令词表（与麦克风路径同一词表）。
+                    // grammar:'commands' 自然指令文法（与麦克风路径同一套文法）。
                     object grammarObj;
                     string grammarName = request.TryGetValue("grammar", out grammarObj) ? grammarObj as string : null;
-                    if (grammarName == "commands") LoadCommandsGrammar(wavState.Engine, false);
+                    bool commandMode = grammarName == "commands";
+                    if (commandMode) LoadCommandsGrammar(wavState.Engine, true);
+                    wavState.InputMode = "wav";
                     wavState.Engine.SetInputToWaveFile(wav);
                     // 同步识别：带总超时（WAV 不会有实时拖长）。
                     RecognitionResult result = wavState.Engine.Recognize(TimeSpan.FromMilliseconds(20000));
                     if (result == null || string.IsNullOrEmpty(result.Text))
-                        return "{\"ok\":false,\"error\":\"no_speech\"}";
+                        return Fail("no_speech", null, 0);
                     if (result.Confidence < MinConfidence)
-                        return JsonObject("ok", "false", "error", JsonString("low_confidence"),
-                            "confidence", JsonNumber(result.Confidence));
-                    return JsonObject("ok", "true", "text", JsonString(result.Text),
-                        "confidence", JsonNumber(result.Confidence));
+                        return Fail("low_confidence", result.Text, result.Confidence);
+                    return Accepted(result.Text, result.Confidence, commandMode);
                 }
                 finally
                 {
@@ -412,29 +472,174 @@ namespace NeralVoice
             return "{\"ok\":false,\"error\":\"op_unknown\"}";
         }
 
-        // 本地指令词表：常用中文指令短语（受词语法）。对短指令的置信度显著
-        // 高于自由听写（候选空间小），产品阈值 MinConfidence 保持不变。
-        // choices 语义上等价于「用户可能说的指令」，不含任何系统命令。
+        // 自然指令文法：把"指令"拆成 前导词/对象/副词/动作/尾词 的组合路径，
+        // 覆盖日常口语里"先做某事 / 别做某事 / 看一眼状态"这类说法，
+        // 而不是把整句写进词表。受语文法把候选空间压小，置信度显著高于自由听写，
+        // 产品阈值 MinConfidence 保持不变（绝不因词表而降低）。
+        // 词表只含通用词（动作、对象、语气词），不含任何具体测试句。
         private static void LoadCommandsGrammar(SpeechRecognitionEngine engine, bool replaceDictation)
         {
-            var choices = new Choices(new string[]
+            CultureInfo zh = engine.RecognizerInfo.Culture;
+
+            var lead = new Choices(new string[]
             {
-                "开始", "停止", "暂停", "取消", "确认", "返回",
-                "开始检查", "检查任务", "任务进度", "查看进度", "打开菜单", "关闭菜单",
-                "新建会话", "绑定任务", "跑检查", "暂停全部", "日常模式", "工作模式",
-                "你好，开始检查任务进度", "停止全部", "继续", "重来"
+                "请", "麻烦", "帮我", "帮我把", "把", "给我", "能不能", "你", "那个"
             });
-            var builder = new GrammarBuilder();
-            builder.Culture = engine.RecognizerInfo.Culture;
-            builder.Append(choices);
-            var grammar = new Grammar(builder);
+            var obj = new Choices(new string[]
+            {
+                "任务", "检查", "进度", "菜单", "会话", "窗口", "全部", "这个", "那个",
+                "现在的任务", "当前任务", "正在跑的任务", "现在的检查", "这个东西"
+            });
+            var adv = new Choices(new string[]
+            {
+                "先", "快", "马上", "赶紧", "再", "别", "不要", "稍微", "都", "接着"
+            });
+            var verb = new Choices(new string[]
+            {
+                "停", "停下", "停止", "暂停", "开始", "启动", "跑", "继续", "接着跑",
+                "往下跑", "打开", "关闭", "关掉", "关", "看看", "看一下", "查看",
+                "确认", "确定", "取消", "返回", "重来", "动", "碰", "改", "执行"
+            });
+            var tail = new Choices(new string[]
+            {
+                "一下", "吧", "呢", "了", "就行", "好吗", "谢谢", "啊",
+                "到哪一步了", "到哪了", "怎么样了", "等我确认", "可以吗", "就行吧", "谢谢啊"
+            });
+            var status = new Choices(new string[]
+            {
+                "任务进度", "检查进度", "当前进度", "任务状态", "进度", "检查状态"
+            });
+
+            // A 对象在动作前：[lead][obj][adv]{0,2} verb [tail]
+            var a = new GrammarBuilder();
+            a.Culture = zh;
+            a.Append(lead, 0, 1);
+            a.Append(obj, 0, 1);
+            a.Append(adv, 0, 2);
+            a.Append(verb);
+            a.Append(tail, 0, 1);
+
+            // B 动作在对象前：[lead][adv]{0,2} verb [obj][tail]
+            var b = new GrammarBuilder();
+            b.Culture = zh;
+            b.Append(lead, 0, 1);
+            b.Append(adv, 0, 2);
+            b.Append(verb);
+            b.Append(obj, 0, 1);
+            b.Append(tail, 0, 1);
+
+            // C 最短指令：verb [tail]
+            var c = new GrammarBuilder();
+            c.Culture = zh;
+            c.Append(verb);
+            c.Append(tail, 0, 1);
+
+            // D 状态名词短语：任务进度 / 检查进度
+            var d = new GrammarBuilder();
+            d.Culture = zh;
+            d.Append(status);
+
+            var top = new Choices();
+            top.Add(a);
+            top.Add(b);
+            top.Add(c);
+            top.Add(d);
+            var root = new GrammarBuilder();
+            root.Culture = zh;
+            root.Append(top);
+
+            var grammar = new Grammar(root);
             grammar.Name = "commands";
             if (replaceDictation)
             {
-                // 麦克风指令模式：卸载听写，只保留词表（指令通道语义）。
+                // 指令通道：卸载听写，只保留受语文法（候选空间小 → 置信度高）。
                 try { engine.UnloadAllGrammars(); } catch { }
             }
             engine.LoadGrammar(grammar);
+        }
+
+        // 意图抽取：在通过阈值的文本上做确定性匹配（不改置信度，仅用于回报，
+        // 供宿主做「预览 → 授权」；命中不到动作就拒绝，避免把闲聊当指令）。
+        private static readonly string[,] Actions = new string[,]
+        {
+            { "取消", "cancel" }, { "算了", "cancel" }, { "不用了", "cancel" },
+            { "别动", "hold" }, { "别碰", "hold" }, { "等我确认", "hold" },
+            { "停下来", "stop" }, { "停下", "stop" }, { "停止", "stop" },
+            { "暂停", "pause" }, { "先停", "pause" }, { "停", "stop" },
+            { "确认", "confirm" }, { "确定", "confirm" }, { "同意", "confirm" },
+            { "继续", "resume" }, { "接着跑", "resume" }, { "往下跑", "resume" },
+            { "接着", "resume" }, { "开始", "start" }, { "启动", "start" },
+            { "执行", "start" }, { "重来", "restart" },
+            { "打开菜单", "menu_open" }, { "关闭菜单", "menu_close" }, { "关掉菜单", "menu_close" },
+            { "打开", "open" }, { "关闭", "close" }, { "关掉", "close" },
+            { "到哪一步", "status" }, { "到哪了", "status" }, { "进度", "status" },
+            { "状态", "status" }, { "查看", "status" }, { "看看", "status" }, { "看一下", "status" },
+            { "返回", "back" }, { "退回去", "back" }
+        };
+
+        private static readonly string[] Objects =
+        {
+            "现在的任务", "当前任务", "正在跑的任务", "现在的检查",
+            "任务", "检查", "进度", "菜单", "会话", "窗口", "全部"
+        };
+
+        private static string Strip(string text)
+        {
+            var sb = new StringBuilder(text.Length);
+            foreach (char c in text)
+                if (!char.IsWhiteSpace(c) && !char.IsPunctuation(c) && !char.IsSymbol(c)) sb.Append(c);
+            return sb.ToString();
+        }
+
+        private static string IntentOf(string text, out string objectName)
+        {
+            string flat = Strip(text);
+            objectName = null;
+            foreach (string candidate in Objects)
+            {
+                if (flat.IndexOf(candidate, StringComparison.Ordinal) >= 0) { objectName = candidate; break; }
+            }
+            int bestIndex = -1;
+            int bestLength = 0;
+            string bestIntent = null;
+            for (int i = 0; i < Actions.GetLength(0); i++)
+            {
+                string word = Actions[i, 0];
+                int index = flat.IndexOf(word, StringComparison.Ordinal);
+                if (index < 0) continue;
+                if (bestIndex < 0 || index < bestIndex || (index == bestIndex && word.Length > bestLength))
+                {
+                    bestIndex = index;
+                    bestLength = word.Length;
+                    bestIntent = Actions[i, 1];
+                }
+            }
+            return bestIntent;
+        }
+
+        // 通过阈值的结果：text/confidence 保持原形状（兼容日常语音调用），
+        // 指令通道额外给 action/object 供宿主预览授权；抽不出动作则拒绝。
+        private static string Accepted(string text, double confidence, bool commandMode)
+        {
+            if (!commandMode)
+                return JsonObject("ok", "true", "text", JsonString(text),
+                    "confidence", JsonNumber(confidence));
+
+            string objectName;
+            string action = IntentOf(text, out objectName);
+            if (action == null)
+                return Fail("unmatched_command", text, confidence);
+
+            var parts = new List<string>
+            {
+                JsonString("ok") + ":true",
+                JsonString("text") + ":" + JsonString(text),
+                JsonString("confidence") + ":" + JsonNumber(confidence),
+                JsonString("action") + ":" + JsonString(action),
+            };
+            if (objectName != null)
+                parts.Add(JsonString("object") + ":" + JsonString(objectName));
+            return "{" + string.Join(",", parts.ToArray()) + "}";
         }
     }
 }
