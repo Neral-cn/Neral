@@ -156,9 +156,11 @@ function guardSession(ses) {
     guardSession(session.fromPartition('neral-local-agents'));
     guardSession(session.fromPartition('neral-overlay'));
 
+    let desktopOptionsSeen = null;
     const { createWorkbench } = require(path.resolve(entry));
     const bench = createWorkbench(path.join(tmp, 'agents'), undefined, {
-      voice, desktop, companion, globalShortcut: fakeGlobalShortcut,
+      voice, companion, globalShortcut: fakeGlobalShortcut,
+      createDesktop: (opts) => { desktopOptionsSeen = opts; return desktop; },
       pilotOptions: { provider: pilotProvider, invoke: fakeInvoke },
     });
     bench.show();
@@ -186,6 +188,9 @@ function guardSession(ses) {
       return true;
     })()`);
     const drafts = () => wbJs('window.__drafts || []');
+
+    record(desktopOptionsSeen && typeof desktopOptionsSeen.completeModel === 'function' ? 'PASS' : 'FAIL',
+      'desktop-wired-complete-model', 'window.cjs 向 desktop 传入了 completeModel=' + typeof (desktopOptionsSeen && desktopOptionsSeen.completeModel));
 
     // 1) 确认开关强制 true，接口改不动。
     const cfgFalse = await wbJs('window.neralAgents.pilot({ op: "config", confirmEach: false })');

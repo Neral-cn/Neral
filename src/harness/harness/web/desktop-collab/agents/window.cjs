@@ -104,11 +104,44 @@ function createWorkbench(root, icon, deps = {}) {
     });
     return answer.response === 1;
   }
-  const desktop = Object.hasOwn(deps, 'desktop') ? deps.desktop : (desktopModule?.createDesktop ? desktopModule.createDesktop({
+  // 模型 API：pilot.json 作显式覆盖；否则复用主界面「AI 连接」保存的配置；最后由 pilot 读环境变量。
+  const workbenchDataDir = path.dirname(root);
+  function readPilotJson() {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8'));
+      if (parsed && parsed.baseUrl && parsed.apiKey && parsed.model) return parsed;
+    } catch { /* 没有或用的是主界面配置 */ }
+    return null;
+  }
+  function readAppAiConfig() {
+    try {
+      if (!serverModule || typeof serverModule.readHostAiConfig !== 'function') return null;
+      const row = serverModule.readHostAiConfig({ dataDir: workbenchDataDir, dbFile: path.join(workbenchDataDir, 'db.sqlite') });
+      if (!row || !row.baseUrl || !row.model || !row.key) return null;
+      let baseUrl = String(row.baseUrl);
+      if (row.provider === 'gemini' && !/\/openai\/?$/.test(baseUrl)) {
+        baseUrl = baseUrl.replace(/\/+$/, '') + '/v1beta/openai';
+      }
+      return { baseUrl, apiKey: row.key, model: row.model };
+    } catch { return null; }
+  }
+  function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
+  // 给本地中文预览用：纯文字问模型（不带截图），45 秒超时、禁跳转；未配置模型返回 null 由 planner 回退本地规则。
+  async function defaultCompleteModel({ system, prompt }) {
+    if (!pilotModule?.createProvider) return null;
+    const provider = pilotModule.createProvider(pilotConfig(), (url, init) => fetch(url, {
+      ...init, signal: AbortSignal.timeout(45_000), redirect: 'error',
+    }));
+    if (!provider) return null;
+    return provider.complete({ system, prompt });
+  }
+  const makeDesktop = Object.hasOwn(deps, 'createDesktop') ? deps.createDesktop : desktopModule?.createDesktop;
+  const desktop = Object.hasOwn(deps, 'desktop') ? deps.desktop : (makeDesktop ? makeDesktop({
     dir: embeddedRuntime,
     confirm: confirmDesktop,
     active: () => Boolean(!closing && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
     emit: pipeState,
+    completeModel: Object.hasOwn(deps, 'completeModel') ? deps.completeModel : defaultCompleteModel,
   }) : null);
   let voice = null;
   try {
@@ -217,30 +250,7 @@ function createWorkbench(root, icon, deps = {}) {
     return answer.response === 1;
   }
   try {
-    // 模型 API：pilot.json 作为显式覆盖；否则实时复用主界面「AI 连接」里保存的配置；
-    // 都没有时由 pilot 读环境变量。config 是函数，任务开始时才读取，改了配置不用重启。
-    const dataDir = path.dirname(root);
-    function readPilotJson() {
-      try {
-        const parsed = JSON.parse(fsSync.readFileSync(path.join(root, 'pilot.json'), 'utf8'));
-        if (parsed && parsed.baseUrl && parsed.apiKey && parsed.model) return parsed;
-      } catch { /* 没有或用的是主界面配置 */ }
-      return null;
-    }
-    function readAppAiConfig() {
-      try {
-        if (!serverModule || typeof serverModule.readHostAiConfig !== 'function') return null;
-        const row = serverModule.readHostAiConfig({ dataDir, dbFile: path.join(dataDir, 'db.sqlite') });
-        if (!row || !row.baseUrl || !row.model || !row.key) return null;
-        let baseUrl = String(row.baseUrl);
-        // Gemini 的 OpenAI 兼容入口挂在 /v1beta/openai，主界面存的是站点根地址。
-        if (row.provider === 'gemini' && !/\/openai\/?$/.test(baseUrl)) {
-          baseUrl = baseUrl.replace(/\/+$/, '') + '/v1beta/openai';
-        }
-        return { baseUrl, apiKey: row.key, model: row.model };
-      } catch { return null; }
-    }
-    function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
+    // config 是函数，任务开始时才读取，主界面改了 API 不用重启。
     pilot = pilotModule?.createPilot ? pilotModule.createPilot({
       dir: embeddedRuntime, confirm: confirmPilot, emit: emitPilot, config: pilotConfig, ...(deps.pilotOptions || {}),
     }) : null;
