@@ -36,7 +36,7 @@ ipcMain.on('neral-pet:event', (event, payload) => {
 | --- | --- | --- |
 | `state` | `idle` `listen` `think` `speak` `wait` `blocked` `done` | 沿用 `renderer/state.js` 的 `STATES` |
 | `mode` | `daily` `work` | `MODES` |
-| `emote` | `wave` `look` `doze` `sigh` `notice` `hold` | `EMOTES` |
+| `emote` | `wave` `look` `doze` `sigh` `notice` `hold` `plane` `rest` | `EMOTES` |
 | `menu` | `open` `closed` | 幂等：与当前一致时不重复取反 |
 
 ### 事件取值
@@ -74,3 +74,20 @@ node --test renderer/host.test.cjs
 ```
 
 13 项：白名单解析、命令分发、菜单幂等、快照去重与字段裁剪、intent 白名单、无主程序独立运行、桥抛错降级、退订次数、preload 枚举与状态机一致、订阅隔离与监听摘除、出站事件校验、sandbox preload 装配、主程序到渲染层整链路。
+
+## 第二期动作（plane / rest）
+
+| emote ID | 名称 | 时长（1 倍速） | 素材目录 | 说明 |
+| --- | --- | --- | --- | --- |
+| `plane` | 放飞便签 | 2480ms（末帧定格已并入第 9 帧：720ms） | `assets/pet/season2/` | 原 10 帧 GIF 的第 10 帧是第 9 帧的 40ms 循环接缝，合并后总时长不变 |
+| `rest` | 下班了 | 2800ms（同上，第 9 帧 720ms） | `assets/pet/season2/` | 同上 |
+
+契约：
+
+- **ID 统一**：协议 `emote` 命令值、`state.js` 的 `EMOTES`、播放器动画名与快照 `animation` 字段统一用 `plane` / `rest`。`plane` 与 `rest` 是一次性动作：播完自动结束并回到 `idle` 常规规则（`snapshot.emote` 在 season 播放期间可为 `null`，以 `animation` 与 `seasonActive` 为准）。
+- **速度**：动作期间 `snapshot.speed` 必须恒为 `1`（`state.js` 对 emote 固定 1 倍速）。`work` 形态的 1.4 倍速只作用于常规状态动画，不得作用到 plane/rest 上，否则动作会提前结束或二次播放。冒烟在 `work` 下也断言这一点。
+- **素材与清单**：`desktop-pet/assets/pet/season2/`（含全部 PNG 与渲染层自己的 `manifest.json`）归渲染层（Claude）所有。两个安装包都打包整个目录：
+  - 独立桌宠包（`desktop-pet/package.json`）：`files` 含 `assets/pet/season2/**`。
+  - 主程序包（`desktop-collab`）：`build-collab.mjs` 把 `desktop-pet/assets/pet/season2` 整目录复制到 `agents/pet/assets/pet/season2`，`package.json` `files` 含 `agents/pet/assets/pet/season2/**`。
+- **按钮 DOM 与播放判定约定**（由渲染层在真实窗口里提供）：按钮是 `button[data-season="plane"]` 与 `button[data-season="rest"]`，独立于原有 6 个 `[data-emote]` 按钮（原有按钮数量保持 6 不变）。播放中由 `document.getElementById('stage').dataset.seasonActive` （值为当前 season ID）与 `snapshot.animation`（等于 `plane`/`rest`）判定；`snapshot.emote` 在此过程中可以为 `null`。冒烟据此断言：按钮存在、点击后 `animation` 切换为对应 ID 且画布画面变化、`seasonActive` 与之一致、按时长回落后不再二次播放。
+- **白名单一致性**：`desktop-pet/preload.cjs` 与 `desktop-collab/agents/companion-preload.cjs` 的 `COMMAND_TYPES.emote` 已包含 `plane` `rest`（两份必须逐字一致，`companion.test.cjs` 有对照断言）；`renderer/host.js` 从 `state.js` 的 `EMOTES` 派生白名单，因此 `state.js` 必须同步加入这两个 emote，否则宿主层会丢弃命令。

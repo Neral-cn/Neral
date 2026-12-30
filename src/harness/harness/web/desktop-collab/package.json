@@ -45,6 +45,7 @@
       "agents/pet/assets/SourceHanSerifSC-ExtraLight.otf",
       "agents/pet/assets/SourceHanSerif-LICENSE.txt",
       "agents/pet/assets/pet/atlas.png",
+      "agents/pet/assets/pet/season2/**",
       "agents/embedded-runtime/**/*",
       "agents/LICENSES.txt",
       "agents/*.css",

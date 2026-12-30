@@ -17,7 +17,7 @@ const CHANNEL_INTENT = 'neral-companion:intent';
 const COMMAND_TYPES = Object.freeze({
   state: Object.freeze(['idle', 'listen', 'think', 'speak', 'wait', 'blocked', 'done']),
   mode: Object.freeze(['daily', 'work']),
-  emote: Object.freeze(['wave', 'look', 'doze', 'sigh', 'notice', 'hold']),
+  emote: Object.freeze(['wave', 'look', 'doze', 'sigh', 'notice', 'hold', 'plane', 'rest']),
   menu: Object.freeze(['open', 'closed']),
 });
 const EVENT_TYPES = Object.freeze(['ready', 'snapshot', 'intent']);

@@ -28,13 +28,13 @@ const record = (status, name, detail) => {
   console.log(status.padEnd(4) + ' ' + name + ' | ' + detail);
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const deadline = Date.now() + 70000;
+const deadline = Date.now() + 150000;
 const outOfTime = () => Date.now() > deadline;
 
 setTimeout(() => {
-  console.error('SMOKE FAIL: 70 秒硬超时，进程强制退出');
+  console.error('SMOKE FAIL: 150 秒硬超时，进程强制退出');
   process.exit(1);
-}, 70000).unref();
+}, 150000).unref();
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'neral-pet-smoke-'));
 app.setPath('userData', path.join(tmp, 'user-data'));
@@ -475,6 +475,128 @@ function finish(code) {
           ? 'PASS' : 'FAIL', 'emote-restart',
           `wave 播放 800ms 后重触发：800ms=${repeat.at800}，重触发+700ms=${repeat.at700AfterRestart}（未到期，计时已重置），重触发+1600ms=${repeat.at1600AfterRestart}（已回落）`);
       } else record('WARN', 'emote-restart', '重复起播断言不可用');
+
+      // 4.5) 第二期动作 plane / rest：真实窗口按钮 button[data-season=...]，独立于 6 个 data-emote。
+      //      播放中判定以 stage.dataset.seasonActive 与 snapshot.animation 为准（snapshot.emote 可为 null）。
+      //      契约时长：plane 2480ms、rest 2800ms；工作态一次性动作固定 1 倍速（不得按 1.4 倍加速或二次播放）。
+      const season2Assets = (() => {
+        try {
+          const url = new URL(win.webContents.getURL());
+          const dir = path.dirname(decodeURIComponent(url.pathname.replace(/^\/([A-Za-z]:)/, '$1')));
+          const assetsDir = path.join(dir, 'assets', 'pet', 'season2');
+          const files = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+          const pngs = files.filter(name => name.toLowerCase().endsWith('.png'));
+          const manifest = files.includes('manifest.json');
+          return {
+            ok: pngs.length >= 18 && manifest,
+            detail: `目录 ${assetsDir}：共 ${files.length} 个文件，PNG ${pngs.length} 个（要求 ≥18），manifest.json=${manifest}`,
+          };
+        } catch (error) {
+          return { ok: false, detail: '读取 season2 目录异常：' + (error && error.message) };
+        }
+      })();
+      record(season2Assets.ok ? 'PASS' : 'FAIL', 'season2-assets', season2Assets.detail);
+
+      const lastSnapshot = () => {
+        const ev = hostTest && hostTest.getLastHostEvent ? hostTest.getLastHostEvent() : null;
+        return ev && ev.type === 'snapshot' && ev.value ? ev.value : null;
+      };
+      const hashOf = () => uiProbe(`
+        const c = document.getElementById('pet');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let h = 0;
+        for (let i = 0; i < d.length; i += 64) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7 + d[i + 3] * 11) >>> 0;
+        return JSON.stringify(h);
+      `);
+      const stageSeason = () => uiProbe(`
+        return JSON.stringify(document.getElementById('stage').dataset.seasonActive ?? null);
+      `);
+
+      const season2Buttons = await uiProbe(`
+        const plane = document.querySelector('button[data-season="plane"]');
+        const rest = document.querySelector('button[data-season="rest"]');
+        return JSON.stringify({
+          plane: Boolean(plane), rest: Boolean(rest),
+          dataEmoteCount: document.querySelectorAll('[data-emote]').length,
+          planeText: plane ? (plane.textContent || '').trim() : null,
+          restText: rest ? (rest.textContent || '').trim() : null,
+        });
+      `).catch(() => null);
+      const buttonsOk = Boolean(season2Buttons && season2Buttons.plane && season2Buttons.rest
+        && season2Buttons.dataEmoteCount === 6 && hostTest);
+      record(buttonsOk ? 'PASS' : 'FAIL', 'season2-buttons',
+        `button[data-season] 按钮存在且原 6 个 data-emote 不变：${JSON.stringify(season2Buttons)}，hostTest=${Boolean(hostTest)}`);
+
+      const runSeason2 = async (id, label, expectedMs, mode) => {
+        await uiProbe(`
+          document.querySelector('.pet-mode [data-mode="${mode}"]').click();
+          return 'ok';
+        `);
+        for (let i = 0; i < 80; i += 1) {
+          const s0 = lastSnapshot();
+          if (s0 && s0.animation !== 'plane' && s0.animation !== 'rest' && (await stageSeason()) !== id) break;
+          await sleep(100);
+        }
+        await sleep(200);
+        const idleHash = await hashOf();
+        const clicked = await uiProbe(`
+          const b = document.querySelector('button[data-season="${id}"]');
+          if (!b) return JSON.stringify(false);
+          b.click();
+          return JSON.stringify(true);
+        `);
+        if (!clicked) return { error: '按钮点击失败' };
+        const t0 = Date.now();
+        let activeAt = null, endAt = null, changedFrames = 0, lastHash = idleHash;
+        const speeds = [], flags = [];
+        while (Date.now() - t0 < expectedMs + 4000) {
+          const s1 = lastSnapshot();
+          const active = Boolean(s1 && s1.animation === id);
+          const stageFlag = await stageSeason();
+          if (active) {
+            if (activeAt === null) activeAt = Date.now() - t0;
+            speeds.push(s1.speed);
+            flags.push(stageFlag === id || stageFlag === true || stageFlag === 'true' || stageFlag === '1');
+            const h = await hashOf();
+            if (h !== lastHash) changedFrames += 1;
+            lastHash = h;
+          } else if (activeAt !== null) {
+            endAt = Date.now() - t0;
+            break;
+          }
+          await sleep(60);
+        }
+        await sleep(1600);
+        const after = lastSnapshot();
+        return {
+          activeAt, endAt, speeds: [...new Set(speeds)], stageFlagAllSet: flags.length > 0 && flags.every(Boolean),
+          changedFrames, changedFromIdle: lastHash !== idleHash,
+          emoteDuringOrAfter: after ? after.emote : 'no-snapshot',
+          replayAfterEnd: Boolean(after && (after.animation === 'plane' || after.animation === 'rest')),
+          stageAfter: await stageSeason(),
+        };
+      };
+
+      const checkSeason2 = (name, r, expectedMs) => {
+        if (!r || r.error) { record('FAIL', name, JSON.stringify(r)); return; }
+        const duration = r.activeAt !== null && r.endAt !== null ? r.endAt - r.activeAt : null;
+        const durationOk = duration !== null && duration >= expectedMs * 0.85 && duration <= expectedMs + 600;
+        const speedOk = r.speeds.length > 0 && r.speeds.every(value => value === 1);
+        const ok = r.activeAt !== null && r.activeAt < 600 && durationOk && speedOk && r.stageFlagAllSet
+          && r.changedFromIdle && r.changedFrames >= 1 && !r.replayAfterEnd;
+        record(ok ? 'PASS' : 'FAIL', name, JSON.stringify({ ...r, duration, expected: expectedMs }));
+      };
+
+      if (buttonsOk) {
+        checkSeason2('season2-plane-daily', await runSeason2('plane', '放飞便签', 2480, 'daily'), 2480);
+        checkSeason2('season2-rest-daily', await runSeason2('rest', '下班了', 2800, 'daily'), 2800);
+        checkSeason2('season2-plane-work', await runSeason2('plane', '放飞便签', 2480, 'work'), 2480);
+        checkSeason2('season2-rest-work', await runSeason2('rest', '下班了', 2800, 'work'), 2800);
+      } else {
+        for (const name of ['season2-plane-daily', 'season2-rest-daily', 'season2-plane-work', 'season2-rest-work']) {
+          record('WARN', name, '按钮或 hostTest 不可用，未执行');
+        }
+      }
 
       // 5) 双形态：work 下光环（射线标志）显示、徽章出现；daily 反向。
       //    用户要求：任何形态都不得出现半透明光晕（.pet-aura）。
