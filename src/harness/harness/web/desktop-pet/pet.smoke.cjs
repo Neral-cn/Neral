@@ -497,10 +497,11 @@ function finish(code) {
       })();
       record(season2Assets.ok ? 'PASS' : 'FAIL', 'season2-assets', season2Assets.detail);
 
-      const lastSnapshot = () => {
+      const lastSnapshotEvent = () => {
         const ev = hostTest && hostTest.getLastHostEvent ? hostTest.getLastHostEvent() : null;
-        return ev && ev.type === 'snapshot' && ev.value ? ev.value : null;
+        return ev && ev.type === 'snapshot' && ev.value ? ev : null;
       };
+      const lastSnapshot = () => { const ev = lastSnapshotEvent(); return ev ? ev.value : null; };
       const hashOf = () => uiProbe(`
         const c = document.getElementById('pet');
         const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
@@ -530,7 +531,7 @@ function finish(code) {
       const runSeason2 = async (id, label, expectedMs, mode) => {
         await uiProbe(`
           document.querySelector('.pet-mode [data-mode="${mode}"]').click();
-          return 'ok';
+          return 'true';
         `);
         for (let i = 0; i < 80; i += 1) {
           const s0 = lastSnapshot();
@@ -548,19 +549,23 @@ function finish(code) {
         if (!clicked) return { error: '按钮点击失败' };
         const t0 = Date.now();
         let activeAt = null, endAt = null, changedFrames = 0, lastHash = idleHash;
+        let lastActiveEventAt = -1;
         const speeds = [], flags = [];
         while (Date.now() - t0 < expectedMs + 4000) {
-          const s1 = lastSnapshot();
+          // 只用“比上次确认活跃的快照更新”的事件判断结束，避免读到点击前的旧快照而提前判停。
+          const ev = lastSnapshotEvent();
+          const s1 = ev ? ev.value : null;
           const active = Boolean(s1 && s1.animation === id);
           const stageFlag = await stageSeason();
-          if (active) {
+          if (active && ev.at >= t0 - 50) {
             if (activeAt === null) activeAt = Date.now() - t0;
+            lastActiveEventAt = Math.max(lastActiveEventAt, ev.at);
             speeds.push(s1.speed);
             flags.push(stageFlag === id || stageFlag === true || stageFlag === 'true' || stageFlag === '1');
             const h = await hashOf();
             if (h !== lastHash) changedFrames += 1;
             lastHash = h;
-          } else if (activeAt !== null) {
+          } else if (activeAt !== null && ev && ev.at > lastActiveEventAt) {
             endAt = Date.now() - t0;
             break;
           }

@@ -150,10 +150,10 @@ if (argument && argument.endsWith('app.asar')) {
 
     const petJs = (code) => petWin.webContents.executeJavaScript(code);
     const petStatus = () => js(`window.neralAgents.pet({op:'status'})`);
-    const petSeasonButtons = await petJs(`JSON.stringify({
+    const petSeasonButtons = JSON.parse(await petJs(`JSON.stringify({
       plane: Boolean(document.querySelector('button[data-season="plane"]')),
       rest: Boolean(document.querySelector('button[data-season="rest"]')),
-    })`).catch(() => '{"plane":false,"rest":false}');
+    })`).catch(() => '{"plane":false,"rest":false}'));
     record(petSeasonButtons.plane && petSeasonButtons.rest ? 'PASS' : 'FAIL', 'pet-season2-buttons', JSON.stringify(petSeasonButtons));
 
     async function runCompanionSeason(id, expectedMs, mode) {
