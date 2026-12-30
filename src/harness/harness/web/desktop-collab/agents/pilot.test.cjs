@@ -11,6 +11,9 @@ const {
   toRequest,
   pilotKeys,
   wheelDelta,
+  endpointOf,
+  configFingerprint,
+  consentSummary,
   NOT_CONFIGURED,
 } = require('./pilot.cjs');
 
@@ -348,6 +351,159 @@ test('config 可以是函数：每次查询都重新读取，配置变化立即�
       if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
     }
   }
+});
+
+// ---- P1.3：先授权，后截图 ----
+
+// 带脱敏端点的假 provider：证明文案里能显示接收端，且模型调用可计数。
+function endpointProvider(replies, options = {}) {
+  const base = scriptedProvider(replies);
+  return {
+    ...base,
+    model: options.model || 'gpt-test',
+    endpoint: options.endpoint || { protocol: 'https', host: 'api.example.com', port: '443' },
+  };
+}
+
+test('拒绝授权时零截图、零模型调用', async () => {
+  const runtime = fakeRuntime();
+  const provider = endpointProvider(['click 1 1']);
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async () => false,
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+  const out = await pilot.handle({ op: 'run', instruction: '点一下' });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /取消/);
+  assert.equal(runtime.calls.length, 0, '拒绝后不得截图');
+  assert.equal(provider.seen.length, 0, '拒绝后不得调用模型');
+  pilot.dispose();
+});
+
+test('授权发生在截图之前', async () => {
+  const runtime = fakeRuntime();
+  const provider = endpointProvider(['done']);
+  const snapshots = [];
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async () => { snapshots.push(runtime.calls.length); return true; },
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+  const out = await pilot.handle({ op: 'run', instruction: '看看' });
+  assert.equal(out.ok, true);
+  assert.deepEqual(snapshots, [0], '确认时执行器一次都没被调用');
+  pilot.dispose();
+});
+
+test('授权文案写清接收端、全屏、敏感内容与中断方式', async () => {
+  const runtime = fakeRuntime();
+  const provider = endpointProvider(['done']);
+  let summary = '';
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async (info) => { summary = info.summary; return false; },
+    emit: () => {},
+    provider,
+    maxSteps: 5,
+    invoke: runtime.invoke,
+  });
+  await pilot.handle({ op: 'run', instruction: '做事' });
+
+  assert.match(summary, /https:\/\/api\.example\.com:443/, '要显示协议、主机、端口');
+  assert.match(summary, /gpt-test/, '要显示模型名');
+  assert.match(summary, /全屏/);
+  assert.match(summary, /其他窗口/);
+  assert.match(summary, /敏感/);
+  assert.match(summary, /最多 5 步/);
+  assert.match(summary, /停止/);
+  pilot.dispose();
+});
+
+test('文案不泄露路径与密钥', () => {
+  const provider = createProvider({
+    baseUrl: 'https://api.vendor.com/v1?token=abc',
+    apiKey: 'sk-secret-123',
+    model: 'vendor-large',
+  });
+  const endpoint = endpointOf(provider);
+  assert.equal(endpoint.host, 'api.vendor.com');
+  assert.equal(endpoint.port, '443');
+  assert.equal(endpoint.protocol, 'https');
+
+  const summary = consentSummary(endpoint, 12);
+  assert.ok(!summary.includes('sk-secret-123'), '不得出现密钥');
+  assert.ok(!summary.includes('token='), '不得出现查询串');
+  assert.ok(!summary.includes('/v1'), '不得出现路径');
+  assert.match(summary, /api\.vendor\.com/);
+  assert.match(summary, /vendor-large/);
+});
+
+test('配置指纹随端点或模型变化', () => {
+  const a = { protocol: 'https', host: 'a.com', port: '443', model: 'm1', name: 'openai' };
+  const b = { ...a, host: 'b.com' };
+  const c = { ...a, model: 'm2' };
+  assert.equal(configFingerprint(a), configFingerprint({ ...a }));
+  assert.notEqual(configFingerprint(a), configFingerprint(b));
+  assert.notEqual(configFingerprint(a), configFingerprint(c));
+  assert.equal(configFingerprint(null), '');
+});
+
+test('运行中模型被换掉时停止，且不再按新配置发送截图', async () => {
+  const runtime = fakeRuntime();
+  let calls = 0;
+  const provider = {
+    name: 'fake',
+    model: 'm1',
+    endpoint: { protocol: 'https', host: 'api.example.com', port: '443' },
+    seen: 0,
+    complete: async () => {
+      calls += 1;
+      provider.seen += 1;
+      // 第一轮之后，配置被换成另一个模型（模拟中途偷换）。
+      provider.model = 'm2';
+      return 'click 1 1';
+    },
+  };
+  const pilot = createPilot({
+    dir: DIR,
+    confirm: async () => true,
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+  const out = await pilot.handle({ op: 'run', instruction: '一直点' });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /配置/);
+  assert.equal(calls, 1, '换配置后不得再调用模型');
+  assert.equal(provider.seen, 1);
+  pilot.dispose();
+});
+
+test('确认期间被 stop 时零截图、零模型调用', async () => {
+  const runtime = fakeRuntime();
+  const provider = endpointProvider(['click 1 1']);
+  let pilot;
+  pilot = createPilot({
+    dir: DIR,
+    confirm: async () => {
+      await pilot.handle({ op: 'stop' });
+      return true; // 即使放行，stop 也必须赢
+    },
+    emit: () => {},
+    provider,
+    invoke: runtime.invoke,
+  });
+  const out = await pilot.handle({ op: 'run', instruction: '点一下' });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /停止|取消/);
+  assert.equal(runtime.calls.length, 0, 'stop 后不得截图');
+  assert.equal(provider.seen.length, 0, 'stop 后不得调用模型');
+  pilot.dispose();
 });
 
 test('config 函数抛错时按未配置处理，不伪造供应商', async () => {
