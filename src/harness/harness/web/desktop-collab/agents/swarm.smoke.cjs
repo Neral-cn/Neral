@@ -14,7 +14,7 @@ const record = (status, name, detail) => {
   console.log(status.padEnd(4) + ' ' + name + ' | ' + detail);
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-setTimeout(() => { console.error('SMOKE FAIL: 120 秒硬超时'); process.exit(1); }, 120_000).unref();
+setTimeout(() => { console.error('SMOKE FAIL: 150 秒硬超时'); process.exit(1); }, 150_000).unref();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'neral-swarm-'));
 app.setPath('userData', path.join(root, 'profile'));
@@ -132,6 +132,89 @@ if (argument && argument.endsWith('app.asar')) {
     const lastState = Array.isArray(back.states) && back.states.length ? back.states[back.states.length - 1] : null;
     record(after?.ok === true && lastState && after.state === lastState ? 'PASS' : 'FAIL',
       'state-link', JSON.stringify({ state: after?.state, lastEvent: lastState }));
+
+    // 第二期动作 plane / rest：内置桌宠窗口 button[data-season=...]，stage.dataset.seasonActive + snapshot.animation 判定。
+    const season2Files = (() => {
+      try {
+        const dir = path.dirname(decodeURIComponent(new URL(url).pathname.replace(/^\/([A-Za-z]:)/, '$1')));
+        const assetsDir = path.join(dir, 'assets', 'pet', 'season2');
+        const entries = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
+        return { dir: assetsDir, entries, pngs: entries.filter(name => name.toLowerCase().endsWith('.png')) };
+      } catch (error) {
+        return { error: String(error && error.message), entries: [], pngs: [] };
+      }
+    })();
+    record(season2Files.pngs.length >= 18 && season2Files.entries.includes('manifest.json') ? 'PASS' : 'FAIL',
+      'pet-season2-assets',
+      JSON.stringify({ dir: season2Files.dir, files: season2Files.entries.length, pngs: season2Files.pngs.length, hasManifest: season2Files.entries.includes('manifest.json'), error: season2Files.error }));
+
+    const petJs = (code) => petWin.webContents.executeJavaScript(code);
+    const petStatus = () => js(`window.neralAgents.pet({op:'status'})`);
+    const petSeasonButtons = await petJs(`JSON.stringify({
+      plane: Boolean(document.querySelector('button[data-season="plane"]')),
+      rest: Boolean(document.querySelector('button[data-season="rest"]')),
+    })`).catch(() => '{"plane":false,"rest":false}');
+    record(petSeasonButtons.plane && petSeasonButtons.rest ? 'PASS' : 'FAIL', 'pet-season2-buttons', JSON.stringify(petSeasonButtons));
+
+    async function runCompanionSeason(id, expectedMs, mode) {
+      await petJs(`(() => { document.querySelector('.pet-mode [data-mode="${mode}"]')?.click(); return true; })()`);
+      for (let i = 0; i < 80; i += 1) {
+        const st = await petStatus();
+        const a = st?.snapshot?.animation;
+        if (st?.snapshot && a !== 'plane' && a !== 'rest') break;
+        await sleep(100);
+      }
+      const clicked = await petJs(`(() => {
+        const btn = document.querySelector('button[data-season="${id}"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      const t0 = Date.now();
+      let activeAt = null, endAt = null;
+      const speeds = [], flags = [];
+      while (Date.now() - t0 < expectedMs + 4000) {
+        const st = await petStatus();
+        const snap = st?.snapshot;
+        if (snap && snap.animation === id) {
+          if (activeAt === null) activeAt = Date.now() - t0;
+          speeds.push(snap.speed);
+          const flag = await petJs(`document.getElementById('stage').dataset.seasonActive ?? null`);
+          flags.push(flag === id || flag === 'true' || flag === '1');
+        } else if (activeAt !== null) {
+          endAt = Date.now() - t0;
+          break;
+        }
+        await sleep(60);
+      }
+      await sleep(1500);
+      const after = await petStatus();
+      return {
+        clicked, activeAt, endAt, speeds: [...new Set(speeds)],
+        stageFlagAllSet: flags.length > 0 && flags.every(Boolean),
+        replay: Boolean(after?.snapshot && (after.snapshot.animation === 'plane' || after.snapshot.animation === 'rest')),
+      };
+    }
+
+    const checkCompanionSeason = (name, r, expectedMs) => {
+      const duration = r.activeAt !== null && r.endAt !== null ? r.endAt - r.activeAt : null;
+      const durationOk = duration !== null && duration >= expectedMs * 0.85 && duration <= expectedMs + 800;
+      const speedOk = r.speeds.length > 0 && r.speeds.every(value => value === 1);
+      const ok = r.clicked && r.activeAt !== null && r.activeAt < 600 && durationOk && speedOk && r.stageFlagAllSet && !r.replay;
+      record(ok ? 'PASS' : 'FAIL', name, JSON.stringify({ ...r, duration, expected: expectedMs }));
+    };
+
+    if (petSeasonButtons.plane && petSeasonButtons.rest) {
+      checkCompanionSeason('pet-season2-plane', await runCompanionSeason('plane', 2480, 'daily'), 2480);
+      checkCompanionSeason('pet-season2-rest', await runCompanionSeason('rest', 2800, 'daily'), 2800);
+      checkCompanionSeason('pet-season2-plane-work', await runCompanionSeason('plane', 2480, 'work'), 2480);
+    } else {
+      record('WARN', 'pet-season2-plane', '缺按钮，未执行');
+      record('WARN', 'pet-season2-rest', '缺按钮，未执行');
+      record('WARN', 'pet-season2-plane-work', '缺按钮，未执行');
+    }
+    await petJs(`(() => { document.querySelector('.pet-mode [data-mode="daily"]')?.click(); return true; })()`);
+    await sleep(3400);
 
     const hidden = await js(`window.neralAgents.pet({op:'hide'})`);
     await sleep(300);

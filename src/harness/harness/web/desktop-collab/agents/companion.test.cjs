@@ -463,6 +463,36 @@ test('companion-preload：与桌宠 preload 的协议 v1 完全一致', () => {
   }
 });
 
+test('第二期白名单：两份 preload 放行 plane/rest，拒绝伪造值；打包按目录 glob 收进两个包', () => {
+  const petPreload = require(path.join(PET_ROOT, 'preload.cjs'));
+  for (const preload of [companionPreload, petPreload]) {
+    for (const value of ['plane', 'rest']) {
+      const clean = preload.sanitizeCommand({ v: 1, type: 'emote', value });
+      assert.deepEqual(clean, { v: 1, type: 'emote', value });
+      assert.ok(Object.isFrozen(clean));
+      const snapEvent = preload.sanitizeEvent({ v: 1, type: 'snapshot', value: { ...SNAPSHOT, animation: value, emote: value, speed: 1 } });
+      assert.ok(snapEvent && snapEvent.value, '快照事件应允许 emote=' + value);
+      assert.equal(snapEvent.value.emote, value);
+      assert.equal(snapEvent.value.animation, value);
+    }
+    for (const bad of ['plane2', 'restful', 'Plane', 'download']) {
+      assert.equal(preload.sanitizeCommand({ v: 1, type: 'emote', value: bad }), null);
+      assert.equal(preload.sanitizeEvent({ v: 1, type: 'snapshot', value: { ...SNAPSHOT, emote: bad } }), null);
+    }
+  }
+
+  const petPkg = JSON.parse(fs.readFileSync(path.join(PET_ROOT, 'package.json'), 'utf8'));
+  assert.ok(petPkg.build.files.includes('assets/pet/season2/**'), '独立桌宠包 files 需含 assets/pet/season2/**');
+
+  const collabRoot = path.join(__dirname, '..');
+  const collabPkg = JSON.parse(fs.readFileSync(path.join(collabRoot, 'package.json'), 'utf8'));
+  assert.ok(collabPkg.build.files.includes('agents/pet/assets/pet/season2/**'), '主程序包 files 需含 agents/pet/assets/pet/season2/**');
+
+  const buildSource = fs.readFileSync(path.join(collabRoot, 'build-collab.mjs'), 'utf8');
+  assert.match(buildSource, /assets['"],\s*['"]pet['"],\s*['"]season2/, 'copyPetAssets 应按目录复制 season2');
+  assert.match(buildSource, /fs\.cpSync\(season2,/, 'copyPetAssets 需用 cpSync 整目录复制');
+});
+
 test('companion-preload：命令订阅可退订，事件与意图只发白名单值', () => {
   const sent = [];
   const fake = {

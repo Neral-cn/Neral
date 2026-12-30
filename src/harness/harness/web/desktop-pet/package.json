@@ -25,7 +25,8 @@
       "bundle.js",
       "renderer/ui.css",
       "assets/paper.png", "assets/*.svg", "assets/*.otf", "assets/*LICENSE.txt",
-      "assets/pet/atlas.json", "assets/pet/atlas.png"
+      "assets/pet/atlas.json", "assets/pet/atlas.png",
+      "assets/pet/season2/**"
     ],
     "win": {
       "target": [{ "target": "portable", "arch": ["x64"] }],

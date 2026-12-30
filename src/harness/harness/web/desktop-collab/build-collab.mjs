@@ -253,6 +253,19 @@ function copyPetAssets() {
     fs.copyFileSync(sourceFile, target);
   }
   console.log('[collab] pet assets 白名单复制 ' + files.length + ' 个文件到 agents/pet');
+
+  // 第二期动作素材按目录整体复制（PNG、manifest.json 等由桌宠仓库内 assets/pet/season2 决定）。
+  const season2 = path.join(source, 'assets', 'pet', 'season2');
+  if (fs.existsSync(season2)) {
+    const targetDir = path.join(out, 'assets', 'pet', 'season2');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.cpSync(season2, targetDir, { recursive: true });
+    const count = fs.readdirSync(targetDir, { recursive: true })
+      .filter((name) => fs.statSync(path.join(targetDir, name)).isFile()).length;
+    console.log('[collab] pet season2 目录复制 ' + count + ' 个文件到 agents/pet/assets/pet/season2');
+  } else {
+    console.log('[collab] 未发现 assets/pet/season2，跳过第二期素材复制');
+  }
 }
 
 async function buildAgents() {
