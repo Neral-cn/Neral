@@ -73,7 +73,8 @@ const fakeGlobalShortcut = {
 const pressHotkey = (key) => shortcuts.get(key)?.();
 
 let modelCalls = 0;
-const pilotProvider = { name: 'fake-model', model: 'fake-vision', async complete() { modelCalls += 1; return 'done "已完成草稿任务"'; } };
+let holdModel = null;
+const pilotProvider = { name: 'fake-model', model: 'fake-vision', async complete() { modelCalls += 1; return holdModel ? new Promise((resolve) => { holdModel.resolve = resolve; }) : 'done "已完成草稿任务"'; } };
 const pilotOps = [];
 const fakeInvoke = async (payload) => {
   pilotOps.push(payload.op);
@@ -222,6 +223,30 @@ function guardSession(ses) {
       && dlg.detail.includes('将在本机执行：' + instruction) && pilotOps.includes('capture') && modelCalls === 1)
       ? 'PASS' : 'FAIL', 'ball-submit-confirm-then-run', JSON.stringify({ status: sRun.status, detailHasInstruction: dlg && dlg.detail.includes(instruction) }));
 
+    // 7b) 安全回归：任务运行中收到入口展开与语音草稿，停止按钮绝不能被藏起来。
+    holdModel = {};
+    await ovJs(`document.getElementById('prompt').value = '慢任务运行中保护停止按钮'`);
+    dialogReplies.push({ response: 1 });
+    await ovJs(`document.getElementById('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
+    await until(() => modelCalls === 2 && holdModel.resolve, '慢模型调用开始');
+    await until(() => ovJs('!document.getElementById("stop").hidden'), '停止按钮已显示');
+    bench.openOverlay(); // 触发 overlay-focus
+    // 运行中触发一次语音草稿（启动后立即结束说话 → overlay-draft）
+    voice.finishHandlers.push({ ok: true, text: '运行中到达的语音草稿' });
+    pressHotkey('Control+Alt+Space');
+    await sleep(100);
+    pressHotkey('Control+Alt+Space');
+    await sleep(300);
+    const duringRun = await ovJs(`({ running: document.getElementById('root').dataset.state, stopHidden: document.getElementById('stop').hidden, status: document.getElementById('status').textContent })`);
+    await ovJs('window.neralOverlay.action("stop")'); // 真正停止后停止按钮才可收起
+    holdModel.resolve('done "停止后不应执行的动作"');
+    holdModel = null;
+    await until(async () => (await ovJs('document.getElementById("root").dataset.state')) === 'idle', '真正停止后悬浮球回到 idle');
+    const afterRealStop = await ovJs('document.getElementById("root").dataset.state');
+    record(duringRun.running === 'running' && duringRun.stopHidden === false && afterRealStop === 'idle' ? 'PASS' : 'FAIL',
+      'running-keeps-stop-button-visible', JSON.stringify({ duringRun, afterRealStop }));
+    await sleep(200);
+
     // 8) 拒绝授权绝不执行，pilotConfirmEach 关不掉。
     const opsBefore = pilotOps.length;
     dialogReplies.push({ response: 0 });
@@ -229,7 +254,7 @@ function guardSession(ses) {
     await ovJs(`document.getElementById('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
     await sleep(300);
     const cfgOff = await wbJs('window.neralAgents.pilot({ op: "config", confirmEach: false })');
-    record(pilotOps.length === opsBefore && modelCalls === 1 && dialogs.length === 2 && cfgOff.confirmEach === true ? 'PASS' : 'FAIL',
+    record(pilotOps.length === opsBefore && modelCalls === 2 && dialogs.length === 3 && cfgOff.confirmEach === true ? 'PASS' : 'FAIL',
       'ball-deny-blocks-and-confirm-forced', JSON.stringify({ pilotOps, dialogCount: dialogs.length, confirmEach: cfgOff.confirmEach }));
 
     // 9) 零网络、零媒体权限、桌宠六种状态同步齐。

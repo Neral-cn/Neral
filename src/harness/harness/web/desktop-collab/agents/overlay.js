@@ -157,15 +157,19 @@ mic.addEventListener('pointercancel', () => { void finishVoice(); });
 if (api && typeof api.onEvent === 'function') {
   api.onEvent((event) => {
     if (!event || typeof event !== 'object') return;
+    // 运行态只能由真实停止或 pilot 终态改变；入口/草稿事件绝不收起停止按钮。
     if (event.type === 'overlay-focus') {
-      resetLocal();
+      if (running) { stop.focus(); return; }
+      recording = false;
+      mic.dataset.listening = 'false';
       if (!expanded) expand(); else prompt.focus();
       return;
     }
-    if (event.type === 'overlay-stop') { resetLocal(); setStatus('已停止'); return; }
     if (event.type === 'overlay-draft') {
       const text = typeof event.text === 'string' ? event.text : '';
-      resetLocal();
+      if (running) { setStatus('任务运行中，请先停止或等当前任务结束'); stop.focus(); return; }
+      recording = false;
+      mic.dataset.listening = 'false';
       if (!expanded) expand();
       if (text) prompt.value = text;
       try { prompt.focus(); prompt.setSelectionRange(prompt.value.length, prompt.value.length); } catch { /* 忽略 */ }
