@@ -109,6 +109,13 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
   let generation = 0;
   let writing = false; // 并发闸门：同一时刻只允许一个写入流程
 
+  // 失败一律 blocked，取消/停止一律 idle；所有提前返回都要带状态，
+  // 否则界面会停在 wait/think，看起来仍在执行。
+  function end(status, error) {
+    state(status);
+    return fail(error);
+  }
+
   function state(name) {
     if (typeof emit === 'function') {
       try { emit(name); } catch { /* 监听方异常不影响执行 */ }
@@ -150,13 +157,26 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     return true;
   }
 
+  // 读控件表；偶发读到空表时等 120ms 再读一次。
+  // 空表既可能是窗口真的没有控件，也可能是 UIA 暂时读不到，重试能挡掉后者。
+  async function inspectControls(id) {
+    let last = [];
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const inspected = await call({ op: 'inspect', id });
+      const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
+      if (controls.length > 0) return controls;
+      last = controls;
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    return last;
+  }
+
   // 控件必须仍存在，且 key/name/role 与预览时一致、动作仍被支持。
   let lastControl = null;
   // 返回 null 表示控件仍可信；否则返回一句原因（调用方拼进「控件已变化」）。
   async function verifyControl(id, step) {
     lastControl = null;
-    const inspected = await call({ op: 'inspect', id });
-    const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
+    const controls = await inspectControls(id);
     const control = controls.find((item) => item.key === step.key);
     if (!control) return `控件不存在（key ${step.key}，当前 ${controls.length} 个控件）`;
     if (control.name !== step.name) return `名称已变（${step.name} → ${control.name}）`;
@@ -237,8 +257,7 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     if (typeof id !== 'string' || !id) return fail('请先选择窗口');
     state('think');
 
-    const inspected = await call({ op: 'inspect', id });
-    const controls = Array.isArray(inspected.controls) ? inspected.controls : [];
+    const controls = await inspectControls(id);
     if (controls.length === 0) return fail('这个窗口没有可操作控件');
 
     const listed = await call({ op: 'list' });
@@ -284,8 +303,8 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
     // 令牌一次性：取走即作废，重复提交会被上面拦住。
     pending = null;
 
-    if (now() >= request.expires) return fail('授权已过期，请重新预览');
-    if (!alive(gen)) return fail('已取消，请重新预览');
+    if (now() >= request.expires) return end('blocked', '授权已过期，请重新预览');
+    if (!alive(gen)) return end('idle', '已取消，请重新预览');
 
     writing = true;
     try {
@@ -296,15 +315,15 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
       } catch {
         approved = false;
       }
-      if (!approved) return fail('已取消');
+      if (!approved) return end('idle', '已取消');
       // 系统确认是异步的，回来第一件事就是重判，期间可能已 stop 或过期。
-      if (now() >= request.expires || !alive(gen)) return fail('授权已失效，请重新预览');
+      if (now() >= request.expires || !alive(gen)) return end('idle', '授权已失效，请重新预览');
 
       state('think');
       const results = [];
       const skipped = [];
       for (const step of request.steps) {
-        if (!alive(gen)) return fail('已停止');
+        if (!alive(gen)) return end('idle', '已停止');
 
         // 预览时已判定目标状态满足。
         if (step.skip) {
@@ -315,13 +334,13 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
           }
           // 有方向的勾选：多步指令里前一步可能已经改变了状态，按实时状态重判，
           // 仍然满足才跳过；需要翻转就回到正常流程执行。
-          if (!await verifyTarget(request)) return fail('目标已变化，已停止');
-          if (!alive(gen)) return fail('已停止');
-          const live = await call({ op: 'inspect', id: request.id });
-          if (!alive(gen)) return fail('已停止');
-          const control = (Array.isArray(live.controls) ? live.controls : []).find((item) => item.key === step.key);
-          if (!control) return fail(`控件已变化，已停止：控件不存在（key ${step.key}）`);
-          if (control.name !== step.name) return fail('控件已变化，已停止：名称已变');
+          if (!await verifyTarget(request)) return end('blocked', '目标已变化，已停止');
+          if (!alive(gen)) return end('idle', '已停止');
+          const liveControls = await inspectControls(request.id);
+          if (!alive(gen)) return end('idle', '已停止');
+          const control = liveControls.find((item) => item.key === step.key);
+          if (!control) return end('blocked', `控件已变化，已停止：控件不存在（key ${step.key}）`);
+          if (control.name !== step.name) return end('blocked', '控件已变化，已停止：名称已变');
           if (typeof control.checked === 'boolean' && control.checked === step.expectedChecked) {
             skipped.push(step);
             continue;
@@ -331,15 +350,15 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
 
         // 每一动之前都重新确认目标与控件，任何一项变化就停下，
         // 绝不在已知发生变化的状态上继续执行。
-        if (!await verifyTarget(request)) return fail('目标已变化，已停止');
+        if (!await verifyTarget(request)) return end('blocked', '目标已变化，已停止');
         // 复核调用本身是异步的，返回后必须再看一眼是否已被 stop。
-        if (!alive(gen)) return fail('已停止');
+        if (!alive(gen)) return end('idle', '已停止');
 
         const changed = await verifyControl(request.id, step);
-        if (changed) return fail('控件已变化，已停止：' + changed);
+        if (changed) return end('blocked', '控件已变化，已停止：' + changed);
         // inspect 之后、写入之前再判一次：这一步是 stop 与写入之间唯一的缝。
-        if (!alive(gen)) return fail('已停止');
-        if (now() >= request.expires) return fail('授权已过期，已停止');
+        if (!alive(gen)) return end('idle', '已停止');
+        if (now() >= request.expires) return end('blocked', '授权已过期，已停止');
 
         const payload = {
           op: 'apply',
@@ -361,7 +380,7 @@ function createDesktop({ dir, confirm, active, emit, invoke: invokeImpl, now: no
         }
       }
 
-      if (!alive(gen)) return fail('已停止');
+      if (!alive(gen)) return end('idle', '已停止');
       state('done');
       const parts = [];
       if (results.length > 0) parts.push(`已完成 ${results.length} 步`);

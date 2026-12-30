@@ -635,3 +635,82 @@ test('手选也可以带方向，语义与自然中文一致', async () => {
   assert.equal(runtime.calls.filter((c) => c.op === 'apply')[0].expectedChecked, false);
   desktop.dispose();
 });
+
+// ---- P1.3：状态机（取消 idle / 失败 blocked / 未核实不得 done / 停止优先） ----
+
+test('取消授权：回到 idle，且不写入任何一步', async () => {
+  const { desktop, runtime, emitted } = harness({ approve: false });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '张三' });
+  assert.equal(preview.ok, true);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /取消/);
+  assert.equal(emitted.at(-1), 'idle');
+  assert.equal(runtime.calls.filter((call) => call.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('未核实的结果不得 done：verified=false 时 blocked 并停止后续步骤', async () => {
+  const runtime = fakeRuntime({ apply: () => ({ ok: true, verified: false, detail: '写入后回读不一致' }) });
+  const { desktop, emitted } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', instruction: '在姓名输入张三，然后点击保存' });
+  assert.equal(preview.ok, true, preview.error);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /回读|核实/);
+  assert.equal(emitted.at(-1), 'blocked');
+  assert.equal(emitted.includes('done'), false);
+  assert.equal(runtime.calls.filter((call) => call.op === 'apply').length, 1, '第一步未核实就不再执行第二步');
+  desktop.dispose();
+});
+
+test('目标在执行前变更：blocked 且一步都不执行', async () => {
+  const runtime = fakeRuntime();
+  const { desktop, emitted } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '张三' });
+  assert.equal(preview.ok, true);
+  runtime.state.targets[0].title = '同名窗口换了';
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /目标已变化/);
+  assert.equal(emitted.at(-1), 'blocked');
+  assert.equal(runtime.calls.filter((call) => call.op === 'apply').length, 0);
+  desktop.dispose();
+});
+
+test('停止优先：执行中 stop 后不再写入，状态回到 idle', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let entered = false;
+  const runtime = fakeRuntime({
+    apply: async () => { entered = true; await gate; return { ok: true, verified: true, detail: 'ok' }; },
+  });
+  const { desktop, emitted } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '张三' });
+  assert.equal(preview.ok, true);
+
+  const applying = desktop.handle({ op: 'apply', ticket: preview.ticket });
+  while (!entered) await new Promise((resolve) => setTimeout(resolve, 5));
+  const stopped = await desktop.handle({ op: 'stop' });
+  assert.equal(stopped.ok, true);
+  release();
+  const out = await applying;
+  assert.equal(out.ok, false);
+  assert.match(out.error, /停止|取消/);
+  assert.equal(emitted.includes('done'), false);
+  assert.equal(emitted.at(-1), 'idle');
+  desktop.dispose();
+});
+
+test('执行器报 UIA 暂不可用：作为失败上报并 blocked', async () => {
+  const runtime = fakeRuntime({
+    apply: () => ({ ok: false, error: 'UI Automation 暂时不可用（目标忙或无响应），请重试' }),
+  });
+  const { desktop, emitted } = harness({ runtime });
+  const preview = await desktop.handle({ op: 'preview', id: 'win-1', key: 'k-name', action: 'setValue', text: '张三' });
+  assert.equal(preview.ok, true);
+  const out = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+  assert.equal(out.ok, false);
+  assert.equal(emitted.at(-1), 'blocked');
+  desktop.dispose();
+});

@@ -270,3 +270,81 @@ test('端到端：中文复合指令 → preview → 仅自己的测试窗授权
     fs.rmSync(fixture.dir, { recursive: true, force: true });
   }
 });
+
+// ---- P1.3：20 次真实回读 + 目标变更 / 停止负例 ----
+
+test('20 次自建窗口真实回读，以及目标变更与停止负例', {
+  skip: missing.length ? '缺少依赖: ' + missing.join(', ') : false,
+  timeout: 300_000,
+}, async () => {
+  const { createDesktop } = require(path.join(ROOT, 'desktop.cjs'));
+  const fixture = buildFixture();
+  const child = spawn(fixture.exe, [], { cwd: fixture.dir, windowsHide: false, stdio: 'ignore' });
+  const emitted = [];
+  let desktop = null;
+
+  try {
+    desktop = createDesktop({
+      dir: NATIVE,
+      active: () => true,
+      confirm: async () => true,
+      emit: (name) => emitted.push(name),
+    });
+
+    let target = null;
+    for (let attempt = 0; attempt < 60 && !target; attempt += 1) {
+      await sleep(250);
+      const listed = await desktop.handle({ op: 'list' });
+      assert.equal(listed.ok, true, listed.error);
+      target = listed.targets.find((item) => String(item.app).toLowerCase() === 'neralflowfixture');
+    }
+    assert.ok(target, '自建测试窗没有出现在 list 里');
+
+    const inspected = await desktop.handle({ op: 'inspect', id: target.id });
+    assert.equal(inspected.ok, true, inspected.error);
+    const writable = inspected.controls.find((control) => (control.actions || []).includes('setValue'));
+    assert.ok(writable, '测试窗没有可写控件');
+
+    // 20 次真实写入：每次都由 Desktop.exe 用 WM_GETTEXT 回读比对，verified 必须为 true。
+    let verifiedCount = 0;
+    for (let index = 1; index <= 20; index += 1) {
+      const text = `第 ${index} 次：甲，乙；丙。丁！`;
+      const preview = await desktop.handle({
+        op: 'preview', id: target.id, key: writable.key, action: 'setValue', text,
+      });
+      assert.equal(preview.ok, true, `第 ${index} 次预览失败: ${preview.error}`);
+      const applied = await desktop.handle({ op: 'apply', ticket: preview.ticket });
+      assert.equal(applied.ok, true, `第 ${index} 次执行失败: ${applied.error}`);
+      assert.equal(applied.verified, true, `第 ${index} 次未通过回读`);
+      assert.match(applied.detail, new RegExp(`第 ${index} 次`), '摘要里应保留标点原文');
+      verifiedCount += 1;
+    }
+    assert.equal(verifiedCount, 20);
+    assert.equal(emitted.filter((name) => name === 'done').length, 20, '每次成功都应进入 done');
+
+    // 负例一：停止优先——预览后立刻 stop，授权作废，不再写入
+    const pending = await desktop.handle({ op: 'preview', id: target.id, key: writable.key, action: 'setValue', text: '停止前不该写入' });
+    assert.equal(pending.ok, true, pending.error);
+    const stopped = await desktop.handle({ op: 'stop' });
+    assert.equal(stopped.ok, true);
+    assert.equal(emitted.at(-1), 'idle');
+    const afterStop = await desktop.handle({ op: 'apply', ticket: pending.ticket });
+    assert.equal(afterStop.ok, false);
+    assert.match(afterStop.error, /先预览|停止|取消/);
+
+    // 负例二：目标在预览后消失——apply 必须识别目标变更并 blocked，不写入
+    const stale = await desktop.handle({ op: 'preview', id: target.id, key: writable.key, action: 'setValue', text: '目标已消失' });
+    assert.equal(stale.ok, true, stale.error);
+    child.kill();
+    await sleep(600);
+    const applied = await desktop.handle({ op: 'apply', ticket: stale.ticket });
+    assert.equal(applied.ok, false);
+    assert.match(applied.error, /目标|窗口|控件/);
+    assert.equal(emitted.at(-1), 'blocked');
+  } finally {
+    try { desktop?.dispose(); } catch { /* 已停止 */ }
+    try { child.kill(); } catch { /* 已退出 */ }
+    await sleep(300);
+    fs.rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
