@@ -154,7 +154,21 @@ function createProvider({ baseUrl, apiKey, model } = {}, fetchImpl = globalThis.
     return choice && choice.message ? String(choice.message.content || '') : '';
   }
 
-  return { name: anthropic ? 'anthropic' : 'openai', model, complete };
+  // 端点元信息只留协议、主机、端口：授权文案要如实说明截图发给谁，
+  // 但不能把路径、查询串或密钥带进界面。
+  let endpoint = null;
+  try {
+    const url = new URL(root);
+    endpoint = {
+      protocol: url.protocol.replace(':', '') || 'https',
+      host: url.hostname,
+      port: url.port || (url.protocol === 'https:' ? '443' : '80'),
+    };
+  } catch {
+    endpoint = null;
+  }
+
+  return { name: anthropic ? 'anthropic' : 'openai', model, endpoint, complete };
 }
 
 // 从环境变量构造默认 provider。
@@ -228,6 +242,42 @@ function openPilot(dir, { timeoutMs = CALL_TIMEOUT_MS } = {}) {
 
 const sleep = (ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); if (t.unref) t.unref(); });
 
+// 脱敏端点：只有协议、主机、端口、模型名。路径与密钥一律不进文案。
+function endpointOf(model) {
+  if (!model || typeof model !== 'object') return null;
+  const base = model.endpoint || {};
+  return {
+    protocol: String(base.protocol || ''),
+    host: String(base.host || ''),
+    port: String(base.port || ''),
+    model: String(model.model || ''),
+    name: String(model.name || ''),
+  };
+}
+
+// 配置指纹：授权时记下，之后每次调用模型前比对，防止中途被换掉。
+function configFingerprint(endpoint) {
+  if (!endpoint) return '';
+  return [endpoint.protocol, endpoint.host, endpoint.port, endpoint.model, endpoint.name].join('|');
+}
+
+// 授权文案：必须在第一次截图与第一次模型调用之前展示，
+// 并且把「截图发给谁、截多大范围、可能看到什么、怎么中断」说清楚。
+function consentSummary(endpoint, steps) {
+  const where = endpoint && endpoint.host
+    ? `${endpoint.protocol || 'https'}://${endpoint.host}:${endpoint.port || '443'}`
+    : '未知接收端';
+  const model = endpoint && endpoint.model ? endpoint.model : '未指定';
+  return [
+    '智能模式：每一轮都会截取全屏，并发送给下面的模型服务。',
+    `接收端：${where}，模型 ${model}`,
+    '截图范围：全屏。画面里可能包含其他窗口、通知、聊天记录和输入框中的敏感内容。',
+    `操作方式：模型给出动作后由本机逐步执行，最多 ${steps} 步；点「停止」可随时中断。`,
+    '停止或拒绝之后不再截图，也不再调用模型。',
+    '只有点「允许」之后才会截第一张图。',
+  ].join('\n');
+}
+
 function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invoke } = {}) {
   if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir)) throw new TypeError('dir must be an absolute path');
   if (typeof confirm !== 'function') throw new TypeError('confirm required');
@@ -299,12 +349,14 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
     try {
       event('start', { detail: instruction.trim() });
 
-      // 任务级确认放在最前面：执行器把任何真实按键/点击都当成用户接管，
-      // 所以确认框必须在执行器启动之前完成，之后不再弹窗。
+      // 智能模式：先授权，后截图。授权文案要说清接收端与截图范围，
+      // 拒绝或 stop 时一发图、一次模型调用都不许发生。
+      const endpoint = endpointOf(model);
+      const locked = configFingerprint(endpoint);
       state('wait');
       let verdict = false;
       try {
-        verdict = await confirm({ summary: '将在本机执行：' + instruction.trim(), title: 'Neral Pilot' });
+        verdict = await confirm({ summary: consentSummary(endpoint, steps), title: '允许智能模式？' });
       } catch {
         verdict = false;
       }
@@ -340,6 +392,13 @@ function createPilot({ dir, confirm, emit, provider, config, maxSteps = 12, invo
 
         state('think');
         event('thinking');
+
+        // 配置绑定：授权时锁定的接收端，每次调用模型前都要重新核对。
+        // 变了就停，绝不把截图发到新地址上。
+        if (configFingerprint(endpointOf(resolveModel())) !== locked) {
+          return fail('模型配置在运行中发生了变化，已停止，未再发送截图');
+        }
+
         let reply;
         try {
           reply = await model.complete({
@@ -482,5 +541,8 @@ module.exports = {
   pilotKeys,
   wheelDelta,
   describe,
+  endpointOf,
+  configFingerprint,
+  consentSummary,
   NOT_CONFIGURED,
 };
