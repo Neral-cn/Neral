@@ -652,3 +652,164 @@ aside > header > img { min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
   #control-panel::backdrop { backdrop-filter: none; }
 }
+
+/* P1.3：全流程状态徽标、Neral 娘反馈条、目标提示与智能模式隐私/强制确认。 */
+.control-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.control-flow-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  background: #ffffff66;
+  color: var(--control-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.control-flow-badge[data-flow="awaiting"] {
+  border-color: var(--control-ink);
+  color: var(--control-ink);
+  background: transparent;
+  font-weight: 500;
+}
+
+.control-flow-badge[data-flow="verified"] {
+  border-color: var(--control-ink);
+  background: var(--control-ink);
+  color: #faf7f1;
+}
+
+.control-flow-badge[data-flow="unverified"] {
+  border-color: #943b2f88;
+  background: #943b2f14;
+  color: #943b2f;
+}
+
+.control-flow-badge[data-flow="stopped"] {
+  border-color: var(--control-muted);
+  color: var(--control-ink);
+  background: var(--control-faint);
+}
+
+.control-flow-badge[data-flow="previewing"],
+.control-flow-badge[data-flow="applying"],
+.control-flow-badge[data-flow="listening"] {
+  border-color: var(--control-ink);
+  color: var(--control-ink);
+  background: var(--control-faint);
+}
+
+.control-pet-feedback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  background: #ffffff4f;
+}
+
+.control-pet-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--control-ink);
+  border-radius: 50%;
+  background: var(--control-paper);
+  color: var(--control-ink);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.control-pet-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.control-pet-copy strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.control-pet-copy span {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--control-muted);
+  overflow-wrap: anywhere;
+}
+
+.control-pet-feedback[data-mood="listen"] .control-pet-avatar,
+.control-pet-feedback[data-mood="done"] .control-pet-avatar {
+  background: var(--control-ink);
+  color: #faf7f1;
+}
+
+#control-target-current { display: block; margin: 4px 0 0; }
+
+.control-target-hint {
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-left: 3px solid var(--control-ink);
+  background: var(--control-faint);
+  color: var(--control-ink);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+#control-target-section.is-target-required #control-target {
+  border-color: var(--control-ink);
+  outline: 2px solid #77654755;
+  outline-offset: 1px;
+}
+
+.control-pilot-privacy {
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--control-ink);
+  border-radius: 5px;
+  background: #ffffff66;
+  color: var(--control-ink);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.control-pilot-privacy strong { font-weight: 500; }
+
+.control-pilot-toggle .control-lock-tag {
+  color: var(--control-muted);
+  font-size: 12px;
+}
+
+#control-panel #control-pilot-confirm:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+/* 防止工作台 .is-empty header 规则把弹窗头部变成绝对定位并盖住桌宠反馈条。 */
+#control-panel > header.control-head {
+  position: sticky;
+  top: 0;
+  left: auto;
+  padding: 16px 22px 14px;
+}
+
+@media (max-width: 760px) {
+  #control-panel > header.control-head { padding: 12px 16px; }
+}
+
+@media (max-height: 560px) {
+  #control-panel > header.control-head { padding: 10px 16px; }
+}
