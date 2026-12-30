@@ -31,9 +31,9 @@ function usage() {
   return [
     '模型通道手动验证（默认禁用，不联网、不读配置）。',
     '',
-    '  node pilot-provider.check.cjs                          仅显示本说明',
-    '  node pilot-provider.check.cjs --live                   从 stdin 第一行读临时测试密钥',
-    '  node pilot-provider.check.cjs --live --app             从 NERAL_CONFIG_MODULE 读登录配置',
+    '  node pilot-provider.smoke.cjs                          仅显示本说明',
+    '  node pilot-provider.smoke.cjs --live                   从 stdin 第一行读临时测试密钥',
+    '  node pilot-provider.smoke.cjs --live --app             从 NERAL_CONFIG_MODULE 读登录配置',
     '',
     '--live --app 需要环境变量 NERAL_CONFIG_MODULE 指向 server.cjs 的绝对路径，',
     '该模块需导出 readHostAiConfig({dataDir, dbFile})。',
