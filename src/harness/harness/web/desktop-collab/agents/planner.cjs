@@ -30,6 +30,9 @@ const VERBS = Object.freeze([
   ['填写', 'setValue', null],
   ['填入', 'setValue', null],
   ['写入', 'setValue', null],
+  // 口语：说完「填」「写」也会跟着控件名出现。
+  ['填', 'setValue', null],
+  ['写', 'setValue', null],
   ['选择', 'select', null],
   ['点开', 'invoke', null],
   ['点', 'invoke', null],
@@ -61,10 +64,21 @@ function fold(value) {
   return text;
 }
 
-// 从一句里取引号包裹的文本，支持中英文引号。
+// 引号配对：中英文直角/弯引号都算定界符，内容原样保留。
+const QUOTES = Object.freeze([
+  ['「', '」'], ['『', '』'], ['\u201c', '\u201d'], ['\u2018', '\u2019'],
+  ['"', '"'], [String.fromCharCode(39), String.fromCharCode(39)],
+]);
+
+// 从一句里取引号包裹的文本；只去掉外层定界符，内部标点（含分号、句号）原样保留。
 function quoted(text) {
-  const match = text.match(/["'\u201c\u2018]([^"'\u201d\u2019]{1,2000})["'\u201d\u2019]/);
-  return match ? match[1] : null;
+  for (const [open, close] of QUOTES) {
+    const start = text.indexOf(open);
+    if (start < 0) continue;
+    const end = text.indexOf(close, start + 1);
+    if (end > start + 1) return text.slice(start + 1, end);
+  }
+  return null;
 }
 
 // 在文本里找动词：返回最先出现且最长的那一个。
@@ -80,13 +94,26 @@ function findVerb(text) {
   return best;
 }
 
-// 把一句话拆成有序片段，「在A输入x，然后点B」切成两段。
+// 把一句话拆成有序片段；引号里的分号、逗号不算分隔符，避免把写入内容切断。
 function split(text) {
-  let parts = [text];
-  for (const separator of SEPARATORS) {
-    parts = parts.flatMap((piece) => piece.split(separator));
+  const pieces = [];
+  let current = '';
+  let close = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (close) {
+      current += ch;
+      if (ch === close) close = null;
+      continue;
+    }
+    const pair = QUOTES.find(([open]) => open === ch);
+    if (pair) { close = pair[1]; current += ch; continue; }
+    const separator = SEPARATORS.find((item) => text.startsWith(item, index));
+    if (separator) { pieces.push(current); current = ''; index += separator.length - 1; continue; }
+    current += ch;
   }
-  return parts.map((piece) => piece.trim()).filter(Boolean);
+  pieces.push(current);
+  return pieces.map((piece) => piece.trim()).filter(Boolean);
 }
 
 // 去掉目标描述里的介词和客套词，留下控件名。
@@ -94,8 +121,8 @@ function stripTarget(value) {
   return clean(value)
     .replace(/^[\s,，、]+/, '')
     .replace(/^(?:请|帮我|麻烦)?(?:先|再|然后|接着)?/, '')
-    .replace(/^(?:把|将|于|在|对|给|向)/, '')
-    .replace(/(?:按钮|控件|选项|位置|那里|这个|那个)$/u, (tail) => tail)
+    .replace(/^(?:把|将|于|在|对|给|向|往)/, '')
+    .replace(/(?:按钮|控件|选项|位置|那里|这个|那个|里|中|上)$/u, (tail) => tail)
     .replace(/[\s,，。、]+$/, '')
     .trim();
 }

@@ -237,3 +237,64 @@ test('summarize 对多步给出可读串', () => {
   assert.match(text, /输入「姓名」为「王五」/);
   assert.match(text, /点击「保存」/);
 });
+
+// ---- P1.3：口语、引号与标点原文 ----
+
+const PUNCT = Object.freeze([
+  { key: 'k-name', name: '名称', role: 'textfield', actions: ['setValue'] },
+  { key: 'k-flag', name: '启用开关', role: 'checkbox', actions: ['toggle'], checked: false },
+  { key: 'k-item', name: '条目 1', role: 'listitem', actions: ['select'] },
+  { key: 'k-list', name: '列表', role: 'list', actions: ['scrollUp', 'scrollDown'] },
+]);
+
+test('引号内的标点原样保留，只去掉外层定界符', () => {
+  const out = plan('在名称里输入「你好，世界！」', PUNCT);
+  assert.equal(out.ok, true, out.error);
+  assert.equal(out.steps[0].text, '你好，世界！');
+
+  const curly = plan('在名称里填入 “A, B; C 与 D。”', PUNCT);
+  assert.equal(curly.ok, true, curly.error);
+  assert.equal(curly.steps[0].text, 'A, B; C 与 D。');
+
+  const corner = plan('在名称里填「第一句。第二句！」', PUNCT);
+  assert.equal(corner.ok, true, corner.error);
+  assert.equal(corner.steps[0].text, '第一句。第二句！');
+});
+
+test('引号里的分号不当作步骤分隔符', () => {
+  const out = plan('在名称里填入 “A, B; C 与 D。”', PUNCT);
+  assert.equal(out.ok, true, out.error);
+  assert.equal(out.steps.length, 1);
+});
+
+test('没有引号时也保留逗号句号等标点', () => {
+  const out = plan('在名称里输入 纯文本没有引号，逗号句号都保留。', PUNCT);
+  assert.equal(out.ok, true, out.error);
+  assert.equal(out.steps[0].text, '纯文本没有引号，逗号句号都保留。');
+});
+
+test('口语动词：填 / 写 / 帮我 / 麻烦 / 往…里', () => {
+  assert.equal(plan('请帮我往名称里填「甲」', PUNCT).steps[0].text, '甲');
+  assert.equal(plan('麻烦在名称里写 “乙”', PUNCT).steps[0].text, '乙');
+  assert.equal(plan('帮我把名称填丙', PUNCT).steps[0].text, '丙');
+});
+
+test('一次多步：勾选、选择、滚动按顺序拆开', () => {
+  const out = plan('帮我勾选启用开关，然后选择条目 1，再向下滚动列表', PUNCT);
+  assert.equal(out.ok, true, out.error);
+  assert.deepEqual(out.steps.map((step) => step.action), ['toggle', 'select', 'scrollDown']);
+  assert.equal(out.steps[0].expectedChecked, true);
+  assert.match(out.summary, /勾选「启用开关」/);
+  assert.match(out.summary, /选择「条目 1」/);
+});
+
+test('同名控件歧义必须拒绝并给出候选', () => {
+  const ambiguous = [
+    { key: 'k1', name: '保存', role: 'button', actions: ['invoke'] },
+    { key: 'k2', name: '保存', role: 'button', actions: ['invoke'] },
+  ];
+  const out = plan('点击保存', ambiguous);
+  assert.equal(out.ok, false);
+  assert.match(out.error, /多个|歧义|手选/);
+  assert.ok(Array.isArray(out.ambiguous) && out.ambiguous.length >= 2);
+});
