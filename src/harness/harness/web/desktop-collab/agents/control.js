@@ -123,8 +123,14 @@ function mountPilotUi(panel) {
     pane.hidden = true;
     pane.setAttribute('aria-label', '智能模式');
 
-    const hint = el('label', 'control-muted', '说一句话或直接打字，智能模式会截屏、思考并模拟鼠标键盘。');
+    const hint = el('label', 'control-muted', '智能模式（截屏模型路径，非本地自然中文）：根据全屏画面规划并模拟鼠标键盘。');
     hint.htmlFor = 'control-pilot-instruction';
+
+    const privacy = el('div', 'control-pilot-privacy');
+    privacy.id = 'control-pilot-privacy';
+    const privacyStrong = el('strong', '', '全屏图将发给模型（全屏画面发送给模型）：');
+    privacy.append(privacyStrong,
+      document.createTextNode('开始智能模式后，当前全屏画面会作为截图发给模型用于识别界面与规划动作；请注意画面中不要包含密码或隐私信息。本地自然中文（语音草稿/热键转写）只读取所选窗口控件，不截屏、不发模型。'));
 
     const form = el('div', 'control-pilot-form');
     const input = el('input');
@@ -148,8 +154,11 @@ function mountPilotUi(panel) {
     confirm.id = 'control-pilot-confirm';
     confirm.type = 'checkbox';
     confirm.checked = true;
-    confirmToggle.append(confirm, el('span', '', '执行前确认'));
-    options.append(confirmToggle, el('span', 'control-muted', '默认开启：每次任务开始前先问你一次；执行中按 Esc 两次或点“停止”即可中断。'));
+    confirm.disabled = true;
+    confirm.title = '智能模式强制开启执行前确认，不可取消勾选';
+    const lockTag = el('span', 'control-lock-tag', '（强制开启，不可取消）');
+    confirmToggle.append(confirm, el('span', '', '执行前确认'), lockTag);
+    options.append(confirmToggle, el('span', 'control-muted', '智能模式执行前强制弹窗确认，此勾选锁定不可取消；紧急中断请按两次 Esc 或点“停止”。'));
 
     const hotkeyOptions = el('div', 'control-pilot-options control-pilot-options-hotkey');
     const hotkeyToggle = el('label', 'control-pilot-toggle');
@@ -179,7 +188,7 @@ function mountPilotUi(panel) {
     const empty = el('p', 'control-empty control-pilot-empty', '还没有步骤。输入指令后点击“开始”。');
     empty.id = 'control-pilot-empty';
 
-    pane.append(hint, form, options, hotkeyOptions, status, error, list, empty);
+    pane.append(hint, privacy, form, options, hotkeyOptions, status, error, list, empty);
     naturalPane.after(pane);
   }
   return { tab, pane };
@@ -218,6 +227,14 @@ export function initControl() {
   const modeButtons = [...panel.querySelectorAll('[data-control-mode]')];
   const panes = [...panel.querySelectorAll('[data-control-pane]')];
   const toastElement = document.getElementById('toast');
+  const flowBadge = byId('control-flow-state');
+  const petFeedback = byId('control-pet-feedback');
+  const petMessage = byId('control-pet-message');
+  const targetCurrent = byId('control-target-current');
+  const targetHint = byId('control-target-hint');
+  const targetSection = byId('control-target-section');
+  const naturalTarget = byId('control-natural-target');
+  const previewTarget = byId('control-preview-target');
   const pilotTab = pilotUi ? pilotUi.tab : null;
   const pilotPane = pilotUi ? pilotUi.pane : null;
   const pilotInput = byId('control-pilot-instruction');
@@ -233,12 +250,24 @@ export function initControl() {
     pilotError, pilotStepsList, pilotEmpty, pilotStatusLine].every(Boolean);
   if (![entry, listButton, target, inspectButton, controlsBox, keySelect, actionSelect, textInput,
     instruction, voiceButton, voiceStatus, previewManual, previewNatural, previewBox, previewSummary,
-    previewSteps, applyButton, statusLine, errorLine, petButton, summaryLine].every(Boolean)) {
+    previewSteps, applyButton, statusLine, errorLine, petButton, summaryLine, flowBadge,
+    petFeedback, petMessage].every(Boolean)) {
     return;
   }
 
-  let busy = false;
   let stopping = false;
+  let applying = false;
+  let previewing = false;
+  let previewSeq = 0;
+  let applySeq = 0;
+  let inspectSeq = 0;
+  let listSeq = 0;
+  let listInFlight = null;
+  let stopSeq = 0;
+  let draftRevision = 0;
+  let flowState = 'idle';
+  let pendingVoiceDraft = false;
+  let targetRequiredPrompt = false;
   let ticket = null;
   let controls = [];
   let mode = 'manual';
@@ -271,10 +300,10 @@ export function initControl() {
     statusLine.textContent = message ? String(message) : '';
   }
 
-  function showError(failure) {
+  function showError(failure, options = {}) {
     errorLine.textContent = failure && failure.message ? failure.message : String(failure || '操作失败');
     errorLine.hidden = false;
-    setStatus('');
+    if (!options.keepStatus) setStatus(errorLine.textContent);
   }
 
   function clearError() {
@@ -299,6 +328,45 @@ export function initControl() {
     return option;
   }
 
+  const FLOW_META = Object.freeze({
+    idle: { badge: '待预览', mood: 'idle', pet: '选窗口并核对控件后再预览；语音草稿会自动生成本地预览供你确认。' },
+    listening: { badge: '正在听你说', mood: 'listen', pet: '正在听你说话…松开转写后进入本地自然中文预览，不会直接执行。' },
+    previewing: { badge: '正在预览', mood: 'think', pet: 'Neral 娘正在按当前目标窗口与控件整理预览步骤…' },
+    applying: { badge: '执行中', mood: 'think', pet: '正在执行你已确认的步骤并回读结果…' },
+    awaiting: { badge: '等待确认', mood: 'wait', pet: '预览已就绪：核对目标窗口与步骤，点“确认执行”才会真正操作。' },
+    verified: { badge: '已核验', mood: 'done', pet: '执行完成且回读核验通过。' },
+    unverified: { badge: '未验证', mood: 'blocked', pet: '执行结果未能核验通过，请查看原因或重新预览；也可随时点“停止”。' },
+    stopped: { badge: '已停止', mood: 'idle', pet: '已停止当前桌面操控与录音，任何待执行票据已作废。' },
+  });
+
+  function setPetStatusOnly(message) {
+    if (message) petMessage.textContent = String(message);
+  }
+
+  function syncPetMoodFromEvent(state) {
+    if (flowState !== 'idle') return; // 不盖过等待确认/已核验/未验证/已停止的桌宠反馈
+    const moodMap = { idle: 'idle', listen: 'listen', think: 'think', speak: 'think', wait: 'wait', blocked: 'blocked', done: 'done' };
+    if (moodMap[state]) petFeedback.dataset.mood = moodMap[state];
+  }
+
+  function setFlow(next, petMessageText, options = {}) {
+    const meta = FLOW_META[next] || FLOW_META.idle;
+    flowState = next;
+    flowBadge.dataset.flow = next;
+    flowBadge.textContent = meta.badge;
+    panel.dataset.flow = next;
+    petFeedback.dataset.mood = meta.mood;
+    petMessage.textContent = petMessageText !== undefined && petMessageText !== null && String(petMessageText)
+      ? String(petMessageText) : meta.pet;
+    const statusText = options.statusText !== undefined ? options.statusText : (petMessageText || meta.badge);
+    setStatus(statusText);
+  }
+
+  function targetTitleText() {
+    if (!target.value) return '未选择';
+    return target.options[target.selectedIndex]?.textContent || target.value;
+  }
+
   function selectedControl() {
     return controls.find((control) => control.key === keySelect.value) || null;
   }
@@ -307,35 +375,51 @@ export function initControl() {
     const hasTarget = Boolean(target.value);
     const hasControls = controls.length > 0;
     const action = actionSelect.value;
-    listButton.disabled = busy;
-    target.disabled = busy;
-    inspectButton.disabled = busy || !hasTarget;
-    keySelect.disabled = busy || !hasControls;
-    actionSelect.disabled = busy || !hasControls;
-    textInput.disabled = busy || !hasControls;
-    instruction.disabled = busy;
-    previewManual.disabled = busy || !hasTarget || !keySelect.value || !action;
-    previewNatural.disabled = busy || !hasTarget || !instruction.value.trim();
-    applyButton.disabled = busy || !ticket;
-    voiceButton.disabled = busy;
+    // 输入与窗口切换始终保持可操作：任何改动都会让票据失效并由异步序号拒绝过期回包。
+    listButton.disabled = false;
+    target.disabled = false;
+    inspectButton.disabled = !hasTarget;
+    keySelect.disabled = !hasControls;
+    actionSelect.disabled = !hasControls;
+    textInput.disabled = !hasControls;
+    instruction.disabled = false;
+    instruction.readOnly = false;
+    previewManual.disabled = !hasTarget || !keySelect.value || !action;
+    previewNatural.disabled = !hasTarget || !instruction.value.trim();
+    applyButton.disabled = applying || !ticket;
+    voiceButton.disabled = applying;
     voiceButton.classList.toggle('is-recording', voiceActive);
     voiceButton.setAttribute('aria-pressed', String(voiceActive));
-    for (const button of modeButtons) button.disabled = busy;
-    for (const button of controlsBox.querySelectorAll('button')) button.disabled = busy;
-    for (const button of stopButtons) button.disabled = stopping;
-    petButton.disabled = busy;
+    for (const button of modeButtons) button.disabled = false;
+    for (const button of controlsBox.querySelectorAll('button')) button.disabled = false;
+    // 停止随时可用：绝不因 busy/stopping 置灰。
+    for (const button of stopButtons) button.disabled = false;
+    petButton.disabled = false;
+    const label = targetTitleText();
+    if (targetCurrent) targetCurrent.textContent = hasTarget ? `当前目标：${label}（${target.value}）` : '当前目标：尚未选择窗口';
+    if (naturalTarget) naturalTarget.textContent = `目标窗口：${hasTarget ? label : '未选择'} · 本地自然中文不截屏、不把画面发给模型`;
+    if (previewTarget && !previewBox.hidden) previewTarget.textContent = label;
+    if (targetSection) {
+      const needPick = targetRequiredPrompt && !hasTarget;
+      targetSection.classList.toggle('is-target-required', needPick);
+      if (targetHint) targetHint.hidden = !needPick;
+    }
     summaryLine.textContent = hasTarget
-      ? (target.options[target.selectedIndex]?.textContent || '已选择窗口')
+      ? `目标窗口：${label}`
       : '选择窗口，查看可操作控件；预览并确认后才会执行。';
     if (hasPilot) updatePilot();
   }
 
-  function invalidate(message) {
+  function invalidate(message, options = {}) {
     ticket = null;
     previewSummary.textContent = '';
     previewSteps.replaceChildren();
     previewBox.hidden = true;
-    if (message) setStatus(message);
+    if (message !== undefined || options.flow) {
+      setFlow(options.flow || 'idle', options.petMessage ?? message, {
+        statusText: message !== undefined ? message : '',
+      });
+    }
     update();
   }
 
@@ -414,41 +498,65 @@ export function initControl() {
   }
 
   function chooseControl(key, action) {
-    if (busy) return;
     if (mode !== 'manual') setMode('manual');
     keySelect.value = key;
     syncActions();
     if ([...actionSelect.options].some((option) => option.value === action)) {
       actionSelect.value = action;
     }
+    bumpDraft();
     invalidate('已选择控件，请预览。');
   }
 
-  async function inspectInto(id) {
+  function bumpDraft() {
+    draftRevision += 1;
+    previewSeq += 1;
+    previewing = false;
+  }
+
+  async function inspectInto(id, token) {
+    const seq = token ?? ++inspectSeq;
     const result = await call('desktop', { op: 'inspect', id });
+    // 过期回包（切窗、重新读取或刷新窗口列表之后才返回）直接丢弃。
+    if (seq !== inspectSeq || target.value !== id) return false;
     controls = Array.isArray(result.controls)
       ? result.controls.filter((control) => control && typeof control.key === 'string' && control.key)
       : [];
     renderControls();
     populateControls();
-    if (!controls.length) setStatus('该窗口没有可操作控件。');
-    else setStatus(`已读取 ${controls.length} 个可操作控件。`);
+    update();
+    if (flowState === 'idle') {
+      setStatus(!controls.length ? '该窗口没有可操作控件。' : `已读取 ${controls.length} 个可操作控件。`);
+    }
+    return true;
   }
 
-  async function loadTargets() {
-    if (busy) return;
-    setBusy(true);
+  function loadTargets(options = {}) {
+    if (listInFlight) return listInFlight;
+    listInFlight = doLoadTargets(options).finally(() => { listInFlight = null; });
+    return listInFlight;
+  }
+
+  async function doLoadTargets(options = {}) {
+    const selectFirst = options.selectFirst !== false;
+    const previousTarget = target.value;
+    const seq = ++listSeq;
+    inspectSeq += 1;
+    bumpDraft();
     invalidate();
     clearError();
     controls = [];
     renderControls();
     populateControls();
-    target.replaceChildren(placeholder('正在读取…'));
+    target.replaceChildren(placeholder('正在读取窗口…'));
+    targetRequiredPrompt = false;
     setStatus('正在读取窗口…');
+    update();
     try {
       const result = await call('desktop', { op: 'list' });
+      if (seq !== listSeq) return; // 只接受最后一次窗口列表请求的回包
       const targets = Array.isArray(result.targets) ? result.targets : [];
-      target.replaceChildren();
+      target.replaceChildren(placeholder(targets.length ? '请选择目标窗口' : '未找到已打开的窗口'));
       for (const item of targets) {
         if (!item || typeof item.id !== 'string' || !item.id) continue;
         const option = document.createElement('option');
@@ -456,44 +564,53 @@ export function initControl() {
         option.textContent = typeof item.title === 'string' && item.title ? item.title : item.id;
         target.append(option);
       }
-      if (!target.options.length) {
-        target.append(placeholder('未找到已打开的窗口'));
-        setStatus('没有可操控的窗口。');
-        return;
+      const hasOption = (id) => [...target.options].some((option) => !option.disabled && option.value === id);
+      if (previousTarget && hasOption(previousTarget)) {
+        target.value = previousTarget;
+      } else if (selectFirst && targets.length) {
+        target.value = targets[0].id;
+      } else {
+        target.value = '';
       }
-      target.selectedIndex = 0;
-      await inspectInto(target.value);
+      targetRequiredPrompt = !target.value;
+      if (!target.options.length || targets.length === 0) {
+        setStatus('没有可操控的窗口，请先打开目标窗口再刷新。');
+      } else if (target.value) {
+        await inspectInto(target.value, ++inspectSeq);
+      } else {
+        setStatus('请先显式选择上方目标窗口（不默认代选，也不生成预览）。');
+      }
     } catch (failure) {
+      if (seq !== listSeq) return;
       showError(failure);
       target.replaceChildren(placeholder('读取失败，请重试'));
       controls = [];
       renderControls();
       populateControls();
     } finally {
-      setBusy(false);
+      if (seq === listSeq) update();
     }
   }
 
   async function inspectTarget() {
-    if (busy || !target.value) return;
-    setBusy(true);
+    const id = target.value;
+    if (!id) return;
+    const seq = ++inspectSeq;
+    targetRequiredPrompt = false;
+    bumpDraft();
     invalidate();
     clearError();
     try {
-      await inspectInto(target.value);
+      await inspectInto(id, seq);
     } catch (failure) {
+      if (seq !== inspectSeq || target.value !== id) return;
       showError(failure);
       controls = [];
       renderControls();
       populateControls();
     } finally {
-      setBusy(false);
+      if (seq === inspectSeq) update();
     }
-  }
-
-  function setBusy(value) {
-    busy = value;
-    update();
   }
 
   function renderSteps(steps) {
@@ -519,102 +636,155 @@ export function initControl() {
     }
   }
 
-  async function preview(which) {
-    if (busy) return;
+  async function preview(which, options = {}) {
+    if (applying) return false;
     if (!target.value) {
-      showError('请先选择目标窗口。');
-      return;
+      targetRequiredPrompt = true;
+      invalidate('请先选择目标窗口（未选目标窗口时不会预览，更不会执行）。', {
+        flow: 'idle',
+        petMessage: '请先选择上方目标窗口：选好窗口后才会生成预览，绝不会自动执行。',
+      });
+      try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+      return false;
     }
+    targetRequiredPrompt = false;
     cancelVoice('正在生成预览，录音已停止。');
     let payload;
     if (which === 'natural') {
       const text = instruction.value.trim();
       if (!text) {
         showError('请先输入或转写一句中文指令。');
-        return;
+        return false;
       }
       payload = { op: 'preview', id: target.value, instruction: text };
     } else {
       const action = actionSelect.value;
       if (!keySelect.value || !action) {
         showError('请先选择控件和动作。');
-        return;
+        return false;
       }
       if (TEXT_ACTIONS.has(action) && !textInput.value.trim()) {
         showError('请填写要输入或选择的文字。');
-        return;
+        return false;
       }
       payload = { op: 'preview', id: target.value, key: keySelect.value, action };
       if (textInput.value.trim()) payload.text = textInput.value.trim();
     }
-    setBusy(true);
+    bumpDraft();
+    const seq = previewSeq;
+    const rev = draftRevision;
+    const id = target.value;
+    previewing = true;
     invalidate();
     clearError();
-    setStatus('正在生成预览…');
+    setFlow('previewing', undefined, { statusText: '正在生成本地预览…（确认后才会执行）' });
+    update();
     try {
       const result = await call('desktop', payload);
+      // 只接受最新一次预览且草稿/窗口未变的回包；过期回包静默丢弃。
+      if (seq !== previewSeq || rev !== draftRevision || target.value !== id) return false;
       if (typeof result.ticket !== 'string' || !result.ticket) throw new Error('预览未返回有效票据。');
       ticket = result.ticket;
+      previewing = false;
+      pendingVoiceDraft = false;
+      if (previewTarget) previewTarget.textContent = targetTitleText();
       previewSummary.textContent = typeof result.summary === 'string' ? result.summary : '';
       renderSteps(result.steps);
       previewBox.hidden = false;
-      setStatus('预览已生成，确认后才会执行。');
+      setFlow('awaiting', undefined, { statusText: '等待确认：预览已生成，确认后才会执行（绝不自动执行）。' });
+      update();
+      return true;
     } catch (failure) {
+      if (seq !== previewSeq || rev !== draftRevision || target.value !== id) return false;
+      previewing = false;
       ticket = null;
-      showError(failure);
       previewBox.hidden = true;
       previewSummary.textContent = '';
       previewSteps.replaceChildren();
-    } finally {
-      setBusy(false);
+      const msg = failure && failure.message ? failure.message : String(failure || '预览失败');
+      if (options.auto) {
+        setFlow('idle', '这句草稿暂时没整理成控件步骤，可直接在上方改字后再点“预览指令”。', {
+          statusText: `本地预览未生成（草稿可修改）：${msg}`,
+        });
+        showError(failure, { keepStatus: true });
+      } else {
+        setFlow('idle', undefined, { statusText: `预览失败：${msg}` });
+        showError(failure, { keepStatus: true });
+      }
+      update();
+      return false;
     }
   }
 
   async function applyPreview() {
-    if (busy || !ticket) return;
-    setBusy(true);
+    if (applying || !ticket || !target.value) return;
+    const seq = ++applySeq;
+    const ticketUsed = ticket;
+    applying = true;
+    ticket = null; // 立即作废票据，禁止连点重复执行
+    previewSeq += 1;
     clearError();
-    setStatus('正在执行并回读…');
+    update();
+    setFlow('applying', '正在执行你已确认的步骤并回读结果…', { statusText: '正在执行并回读核验…' });
     try {
-      const result = await call('desktop', { op: 'apply', ticket });
-      ticket = null;
-      if (result.verified !== true) {
-        showError('执行后回读未通过：' + (result.detail || '未知原因'));
+      const result = await call('desktop', { op: 'apply', ticket: ticketUsed });
+      if (seq !== applySeq || flowState === 'stopped') return; // 过期 apply 或已被停止：不改写当前状态
+      if (result.verified === true) {
+        setFlow('verified',
+          '已执行并回读核验通过：' + (result.detail || '完成'),
+          { statusText: '已核验（已执行并回读通过）：' + (result.detail || '完成') });
       } else {
-        setStatus('已执行并回读通过：' + (result.detail || '完成'));
+        const detail = result.detail || '执行后回读与预期不一致';
+        setFlow('unverified', undefined, { statusText: '未验证：' + detail });
+        showError('未验证（回读未通过）：' + detail, { keepStatus: true });
       }
+      update();
     } catch (failure) {
+      if (seq !== applySeq || flowState === 'stopped') return;
       ticket = null;
-      showError(failure);
-      previewBox.hidden = true;
-      previewSummary.textContent = '';
-      previewSteps.replaceChildren();
+      setFlow('unverified', undefined, { statusText: '未验证：' + (failure.message || String(failure)) });
+      showError(failure, { keepStatus: true });
+      update();
     } finally {
-      setBusy(false);
+      if (seq === applySeq) {
+        applying = false;
+        ticket = null;
+        update();
+      }
     }
   }
 
   async function stopDesktop() {
-    if (stopping) return;
+    // 停止随时可用：任何时候点击都立即作废旧票据、取消录音并停止后台任务。
+    const seq = ++stopSeq;
     stopping = true;
+    applying = false;
+    previewing = false;
+    ticket = null;
+    bumpDraft();
+    applySeq += 1;
     cancelVoice('停止桌面操控，录音已停止。');
-    invalidate('正在停止…');
     clearError();
+    setFlow('stopped', undefined, { statusText: '已停止。' });
     update();
-    if (hasPilot && (pilotRunning || pilotStarting)) await stopPilot();
+    if (hasPilot && (pilotRunning || pilotStarting)) void stopPilot();
     try {
-      await call('desktop', { op: 'stop' });
-      setStatus('已停止。');
-      previewBox.hidden = true;
-      previewSummary.textContent = '';
-      previewSteps.replaceChildren();
+      const result = await call('desktop', { op: 'stop' });
+      if (seq !== stopSeq) return;
+      setFlow('stopped', undefined, {
+        statusText: '已停止' + (result && result.detail ? '：' + result.detail : '。'),
+      });
       if (!panel.open) toast('已停止桌面操控。');
     } catch (failure) {
-      if (panel.open) showError(failure);
+      if (seq !== stopSeq) return;
+      if (panel.open) showError(failure, { keepStatus: true });
       else toast(failure && failure.message ? failure.message : '停止失败');
+      setStatus('已停止（本地票据与录音已停止；后台停止接口报错）');
     } finally {
-      stopping = false;
-      update();
+      if (seq === stopSeq) {
+        stopping = false;
+        update();
+      }
     }
   }
 
@@ -622,24 +792,36 @@ export function initControl() {
     voiceStatus.textContent = message ? String(message) : '';
   }
 
-  async function startVoice() {
-    if (busy || voiceActive || voiceBusy) return;
+  function startVoice() {
+    if (applying || voiceActive || voiceBusy) return;
     const epoch = ++voiceEpoch;
     voiceBusy = true;
+    bumpDraft();
+    invalidate('正在准备录音…', { flow: 'listening' });
     update();
     setVoiceStatus('正在打开麦克风…');
     try {
-      await call('voice', { op: 'start' });
-      if (epoch !== voiceEpoch) return;
-      voiceActive = true;
-      setVoiceStatus('录音中…松开转写。');
-      update();
-      if (!voicePressed) await finishVoice(epoch);
+      return call('voice', { op: 'start' }).then(() => {
+        if (epoch !== voiceEpoch) return;
+        voiceActive = true;
+        voiceBusy = false;
+        setVoiceStatus('录音中…松开转写。');
+        setFlow('listening', undefined, { statusText: '录音中…松开后进入本地自然中文预览，绝不自动执行。' });
+        update();
+        if (!voicePressed) return finishVoice(epoch);
+      }).catch((failure) => {
+        if (epoch === voiceEpoch) {
+          voiceBusy = false;
+          setVoiceStatus(failure && failure.message ? failure.message : '语音不可用。');
+          setFlow('idle', undefined, { statusText: failure && failure.message ? failure.message : '语音不可用。' });
+          update();
+        }
+      });
     } catch (failure) {
-      if (epoch === voiceEpoch) setVoiceStatus(failure && failure.message ? failure.message : '语音不可用。');
-    } finally {
       voiceBusy = false;
+      setVoiceStatus(failure && failure.message ? failure.message : '语音不可用。');
       update();
+      return Promise.resolve();
     }
   }
 
@@ -651,20 +833,27 @@ export function initControl() {
     setVoiceStatus('正在识别…');
     try {
       const result = await call('voice', { op: 'finish' });
-      if (epoch !== voiceEpoch) return;
+      if (epoch !== voiceEpoch) return; // 失焦/取消/新录音之后的旧转写一律丢弃
+      voiceBusy = false;
       const transcript = typeof result.text === 'string' ? result.text.trim() : '';
       if (!transcript) {
         setVoiceStatus('没有识别到文字。');
+        setFlow('idle', '没有识别到文字，可直接打字或再按一次按住说话。', { statusText: '没有识别到文字。' });
+        update();
         return;
       }
-      instruction.value = transcript;
-      invalidate('已转写，请核对后预览。');
-      setVoiceStatus('已转写，请预览。');
+      // 按住说话松手后统一进入本地自然中文路径（不经过 pilot 截屏模型）。
+      receiveTranscript(transcript, { source: 'push-to-talk' });
     } catch (failure) {
-      if (epoch === voiceEpoch) setVoiceStatus(failure && failure.message ? failure.message : '识别失败。');
+      if (epoch !== voiceEpoch) return;
+      const message = failure && failure.message ? failure.message : '识别失败。';
+      setVoiceStatus(message);
+      setFlow('idle', undefined, { statusText: message });
     } finally {
-      voiceBusy = false;
-      update();
+      if (epoch === voiceEpoch) {
+        voiceBusy = false;
+        update();
+      }
     }
   }
 
@@ -699,7 +888,71 @@ export function initControl() {
     }
   }
 
-  function openPanel() {
+  function receiveTranscript(rawText, meta = {}) {
+    const text = String(rawText || '').trim();
+    if (!text) return;
+    setMode('natural');
+    instruction.value = text;
+    bumpDraft();
+    clearError();
+    setVoiceStatus('已转写，可直接修改草稿。');
+    pendingVoiceDraft = true;
+    if (!target.value) {
+      targetRequiredPrompt = true;
+      invalidate('已转写并回填草稿；请先在上方选择目标窗口，选好后自动生成预览。', {
+        flow: 'idle',
+        petMessage: '草稿已回填且可修改；还没有目标窗口，请先显式选窗（绝不自动执行）。',
+      });
+      update();
+      if (!target.querySelector('option:not([disabled])')) {
+        void loadTargets({ selectFirst: false }).then(() => {
+          if (target.value) return;
+          targetRequiredPrompt = true;
+          setFlow('idle', '草稿已保留，请先在上方显式选择目标窗口。', {
+            statusText: '请先在上方选择目标窗口，选好后会自动生成预览（绝不自动执行）。',
+          });
+          update();
+        });
+      }
+      try { try { target.focus({ preventScroll: true }); } catch { target.focus(); } } catch { /* 忽略焦点失败。 */ }
+      return;
+    }
+    void preview('natural', { auto: true });
+    void meta;
+  }
+
+  function handleVoiceDraftEvent(event) {
+    if (!event || event.type !== 'voice-draft') return;
+    const rawText = typeof event.text === 'string' ? event.text.trim() : '';
+    const errorText = event.error !== undefined && event.error !== null && event.error !== '' ? String(event.error) : '';
+    // 热键转写只进本地自然中文草稿：打开面板、回填可编辑文本，绝不走 pilot。
+    openPanel({ selectFirst: false });
+    setMode('natural');
+    instruction.disabled = false;
+    instruction.readOnly = false;
+    if (rawText) instruction.value = rawText;
+    setVoiceStatus('热键转写草稿已回填，可直接修改。');
+    bumpDraft();
+    if (errorText) {
+      pendingVoiceDraft = false;
+      invalidate('热键转写有提示，草稿可修改后手动预览。', { flow: 'idle' });
+      showError('语音转写未完成：' + errorText + (rawText ? '（草稿已保留，可修改后点“预览指令”）' : '（可直接在上方输入中文）'), { keepStatus: true });
+      setStatus('转写提示：' + errorText + '（草稿可编辑，不自动预览、不自动执行）');
+      update();
+      return;
+    }
+    if (!rawText) {
+      pendingVoiceDraft = false;
+      invalidate('热键转写为空，请直接输入中文或重新说话。', { flow: 'idle' });
+      instruction.focus();
+      update();
+      return;
+    }
+    receiveTranscript(rawText, { source: 'hotkey' });
+  }
+
+  function openPanel(options = {}) {
+    const selectFirst = options.selectFirst !== false;
     for (const dialog of document.querySelectorAll('dialog[open]')) {
       if (dialog !== panel && typeof dialog.close === 'function') dialog.close();
     }
@@ -710,12 +963,16 @@ export function initControl() {
     entry.setAttribute('aria-expanded', 'true');
     clearError();
     update();
-    if (!target.value) void loadTargets();
+    if (!target.value) void loadTargets({ selectFirst });
     else if (!controls.length) void inspectTarget();
     void refreshPilotStatus();
   }
 
   function closePanel() {
+    bumpDraft();
+    applySeq += 1;
+    inspectSeq += 1;
+    listSeq += 1;
     cancelVoice('面板已关闭，录音已停止。');
     invalidate();
     if (panel.open) panel.close();
@@ -733,7 +990,10 @@ export function initControl() {
     const active = pilotRunning || pilotStarting;
     pilotStart.disabled = active || pilotStopping || !pilotInput.value.trim();
     pilotStop.disabled = !active || pilotStopping;
-    pilotConfirm.disabled = pilotConfigBusy;
+    // 强制确认：任何路径都保持勾选且禁用编辑，绝不可取消。
+    pilotConfirm.checked = true;
+    pilotConfirm.disabled = true;
+    pilotConfirm.setAttribute('aria-disabled', 'true');
     pilotHotkey.disabled = pilotConfigBusy;
     pilotPane.classList.toggle('is-running', active);
     pilotPane.classList.toggle('is-stopping', pilotStopping);
@@ -1018,6 +1278,9 @@ export function initControl() {
     renderPilotSteps();
     updatePilot();
     try {
+      // 智能模式强制确认：每次手动开始前都确保后台执行前确认处于开启状态。
+      await callPilot({ op: 'config', confirmEach: true }).catch(() => {});
+      pilotConfirm.checked = true;
       const result = await callPilot({ op: 'run', instruction });
       if (epoch !== pilotEpoch) return;
       if (result.running === true) {
@@ -1086,7 +1349,9 @@ export function initControl() {
     const wasRunning = pilotRunning;
     try {
       const result = await callPilot({ op: 'status' });
-      if (typeof result.confirmEach === 'boolean') pilotConfirm.checked = result.confirmEach;
+      pilotConfirm.checked = true;
+      // 后端若曾存成不确认，拉回强制确认，保证用户不可关闭。
+      if (result.confirmEach === false) void callPilot({ op: 'config', confirmEach: true }).catch(() => {});
       if (typeof result.hotkey === 'boolean') pilotHotkey.checked = result.hotkey;
       if (epoch !== pilotEpoch) return;
       if (result.running === true) {
@@ -1117,23 +1382,23 @@ export function initControl() {
     }
   }
 
-  function bindPilotSwitch(checkbox, field, onMessage, offMessage) {
-    if (!checkbox) return;
-    checkbox.addEventListener('change', () => {
+  function bindPilotHotkeySwitch() {
+    if (!pilotHotkey) return;
+    pilotHotkey.addEventListener('change', () => {
       if (!hasPilot || pilotConfigBusy) return;
-      const wanted = checkbox.checked;
+      const wanted = pilotHotkey.checked;
       pilotConfigBusy = true;
       updatePilot();
       void (async () => {
         try {
-          const result = await callPilot({ op: 'config', [field]: wanted });
-          const actual = typeof result[field] === 'boolean' ? result[field] : wanted;
-          checkbox.checked = actual;
-          if (mode === 'smart' && panel.open && !pilotRunning && !pilotStarting) {
-            setPilotStatus(actual ? onMessage : offMessage);
+          await callPilot({ op: 'config', hotkey: wanted });
+          if (mode === 'smart') {
+            setPilotStatus(wanted
+              ? '全局语音热键已开启：Ctrl+Alt+Space 说话、Ctrl+Alt+Q 停止；热键转写只进本地自然中文草稿，不走智能模式。'
+              : '全局语音热键已关闭。');
           }
         } catch (failure) {
-          checkbox.checked = !wanted;
+          pilotHotkey.checked = !wanted;
           showPilotError(failure);
         } finally {
           pilotConfigBusy = false;
@@ -1143,37 +1408,111 @@ export function initControl() {
     });
   }
 
+  function bindPilotConfirmLock() {
+    if (!pilotConfirm) return;
+    pilotConfirm.checked = true;
+    pilotConfirm.disabled = true;
+    pilotConfirm.addEventListener('change', () => {
+      pilotConfirm.checked = true;
+      pilotConfirm.disabled = true;
+      void callPilot({ op: 'config', confirmEach: true }).catch(() => {});
+      if (mode === 'smart') setPilotStatus('执行前确认为强制开启，不可取消勾选。');
+      updatePilot();
+    });
+  }
+
   entry.addEventListener('click', () => (panel.open ? closePanel() : openPanel()));
   if (closeButton) closeButton.addEventListener('click', closePanel);
   panel.addEventListener('close', () => {
     entry.setAttribute('aria-expanded', 'false');
+    bumpDraft();
+    applySeq += 1;
+    inspectSeq += 1;
+    listSeq += 1;
     cancelVoice('面板已关闭，录音已停止。');
     invalidate();
     update();
   });
   listButton.addEventListener('click', () => void loadTargets());
-  inspectButton.addEventListener('click', () => void inspectTarget());
-  target.addEventListener('change', () => {
-    cancelVoice('切换窗口，录音已停止。');
-    invalidate('已切换窗口，请重新预览。');
+  inspectButton.addEventListener('click', () => {
+    bumpDraft();
+    invalidate('正在重新读取控件，旧预览票据已失效。');
     void inspectTarget();
+  });
+  target.addEventListener('change', () => {
+    const hadVoiceDraft = pendingVoiceDraft;
+    const id = target.value;
+    cancelVoice('切换窗口，录音已停止。');
+    targetRequiredPrompt = !id;
+    bumpDraft();
+    invalidate('已切换窗口，原预览票据已失效。', {
+      statusText: id ? '已切换目标窗口，旧票据已失效，正在读取控件…' : '请先选择目标窗口。',
+    });
+    if (!id) {
+      inspectSeq += 1;
+      controls = [];
+      renderControls();
+      populateControls();
+      update();
+      return;
+    }
+    void (async () => {
+      const seq = ++inspectSeq;
+      try {
+        clearError();
+        const ok = await inspectInto(id, seq);
+        // 语音草稿选窗后或自然中文模式换窗且指令非空：自动生成一次新预览（绝不自动 apply）。
+        if (ok && target.value === id && (hadVoiceDraft || mode === 'natural') && instruction.value.trim()) {
+          void preview('natural', { auto: true });
+        }
+      } catch (failure) {
+        if (seq !== inspectSeq || target.value !== id) return;
+        showError(failure);
+        controls = [];
+        renderControls();
+        populateControls();
+      } finally {
+        if (seq === inspectSeq) update();
+      }
+    })();
   });
   keySelect.addEventListener('change', () => {
     syncActions();
-    invalidate('已切换控件，请重新预览。');
+    bumpDraft();
+    invalidate('已切换控件，原预览票据已失效，请重新预览。');
   });
-  actionSelect.addEventListener('change', () => invalidate('已切换动作，请重新预览。'));
-  textInput.addEventListener('input', () => invalidate('草稿已变更，请重新预览。'));
-  instruction.addEventListener('input', () => invalidate('草稿已变更，请重新预览。'));
-  previewManual.addEventListener('click', () => void preview('manual'));
-  previewNatural.addEventListener('click', () => void preview('natural'));
-  applyButton.addEventListener('click', () => void applyPreview());
+  actionSelect.addEventListener('change', () => {
+    bumpDraft();
+    invalidate('已切换动作，原预览票据已失效，请重新预览。');
+  });
+  textInput.addEventListener('input', () => {
+    bumpDraft();
+    invalidate('草稿已修改，原预览票据已失效，请重新预览。');
+  });
+  instruction.addEventListener('input', () => {
+    pendingVoiceDraft = false;
+    bumpDraft();
+    invalidate('指令文字已修改，原预览票据已失效，请重新预览。', {
+      petMessage: '你修改了转写文字，旧票据已作废；改好后会自动或手动生成新预览，确认前绝不执行。',
+    });
+  });
+  previewManual.addEventListener('click', () => {
+    pendingVoiceDraft = false;
+    void preview('manual');
+  });
+  previewNatural.addEventListener('click', () => {
+    pendingVoiceDraft = false;
+    void preview('natural');
+  });
+  applyButton.addEventListener('click', () => {
+    pendingVoiceDraft = false;
+    void applyPreview();
+  });
   for (const button of modeButtons) {
     button.addEventListener('click', () => setMode(button.dataset.controlMode));
   }
   for (const button of stopButtons) button.addEventListener('click', () => void stopDesktop());
   petButton.addEventListener('click', () => {
-    if (busy) return;
     void (async () => {
       const op = petVisible ? 'hide' : 'show';
       try {
@@ -1181,7 +1520,7 @@ export function initControl() {
         petVisible = op === 'show';
         petButton.textContent = petVisible ? '收起 Neral 娘' : '唤出 Neral 娘';
         petButton.setAttribute('aria-pressed', String(petVisible));
-        setStatus(petVisible ? '已唤出 Neral 娘。' : '已收起 Neral 娘。');
+        setPetStatusOnly(petVisible ? '已唤出 Neral 娘。' : '已收起 Neral 娘。');
       } catch (failure) {
         showError(failure);
       }
@@ -1212,12 +1551,8 @@ export function initControl() {
     });
     pilotStart.addEventListener('click', () => void startPilot());
     pilotStop.addEventListener('click', () => void stopPilot());
-    bindPilotSwitch(pilotConfirm, 'confirmEach',
-      '执行前确认已开启：每次任务开始前先询问。',
-      '执行前确认已关闭：任务会直接执行，可随时点“停止”。');
-    bindPilotSwitch(pilotHotkey, 'hotkey',
-      '全局语音热键已开启：Ctrl+Alt+Space 说话、Ctrl+Alt+Q 停止。',
-      '全局语音热键已关闭。');
+    bindPilotConfirmLock();
+    bindPilotHotkeySwitch();
   }
   voiceButton.addEventListener('pointerup', (event) => {
     event.preventDefault();
@@ -1270,10 +1605,13 @@ export function initControl() {
   }
 
   const onEvent = window.neralAgents && window.neralAgents.onEvent;
-  if (typeof onEvent === 'function' && hasPilot) {
+  if (typeof onEvent === 'function') {
     try {
       unwatchEvents = onEvent((event) => {
-        if (event && event.type === 'pilot') handlePilotEvent(event);
+        if (!event || typeof event !== 'object') return;
+        if (event.type === 'pilot' && hasPilot) handlePilotEvent(event);
+        else if (event.type === 'voice-draft') handleVoiceDraftEvent(event);
+        else if (event.type === 'swarm-state') syncPetMoodFromEvent(event.state);
       });
     } catch {
       unwatchEvents = null;
