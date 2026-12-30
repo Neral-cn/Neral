@@ -18,6 +18,10 @@ export function Mast() {
             <Link to="/projects">{tr("项目", "Projects")}</Link>
             <Link to="/me">{tr("档案", "Profile")}</Link>
             <Link to="/join">{tr("加入", "Join")}</Link>
+            {window.neralDesktop?.openFloatingBall ? (
+              <button type="button" className="ball-entry" onClick={() => { void window.neralDesktop?.openFloatingBall?.(); }}
+                title={tr("唤出顶部悬浮球输入或语音指令", "Open the floating control ball")}>{tr("悬浮球", "Floating ball")}</button>
+            ) : null}
             <button className="login" onClick={logout} title={tr("退出登录", "Sign out")}>{profile.username} · {tr("退出","Sign out")}</button>
             <Settings />
           </>

@@ -70,6 +70,29 @@ function createOverlay({ icon } = {}) {
     send(event) {
       if (win && !win.isDestroyed()) win.webContents.send('neral:overlay:event', event);
     },
+    // 主界面「悬浮球」入口：显示并展开输入条、聚焦输入框。
+    focusInput() {
+      if (!win || win.isDestroyed()) create();
+      if (!win || win.isDestroyed()) return;
+      const notify = () => { if (win && !win.isDestroyed()) win.webContents.send('neral:overlay:event', { type: 'overlay-focus' }); };
+      win.show();
+      win.setAlwaysOnTop(true);
+      win.focus();
+      if (win.webContents.isLoading()) win.webContents.once('did-finish-load', notify);
+      else notify();
+    },
+    // 语音草稿只进悬浮球输入框：展开并聚焦方便用户改字回车，不弹工作台大窗。
+    deliverDraft(text, error) {
+      if (!win || win.isDestroyed()) create();
+      if (!win || win.isDestroyed()) return false;
+      win.show();
+      win.setAlwaysOnTop(true);
+      win.focus();
+      const event = { type: 'overlay-draft', text: typeof text === 'string' ? text : '' };
+      if (error) event.error = String(error);
+      win.webContents.send('neral:overlay:event', event);
+      return true;
+    },
     setIgnore: applyIgnore,
     trusted(event) {
       if (!win || win.isDestroyed() || !event || event.sender !== win.webContents) return false;

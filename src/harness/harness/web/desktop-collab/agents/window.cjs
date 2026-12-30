@@ -75,14 +75,9 @@ function createWorkbench(root, icon, deps = {}) {
     }
     return false;
   }
-  // 语音只产草稿：唤起工作台后交给本地预览（voice-draft），绝不在这里启动 pilot 或任何执行。
-  async function deliverVoiceDraft(text, error) {
-    const payload = { type: 'voice-draft', text: typeof text === 'string' ? text : '' };
-    if (error) payload.error = String(error);
-    if (!(await focusWorkbench())) return false;
-    if (!win || win.isDestroyed() || win.webContents.isLoading() || win.webContents.getURL() !== page) return false;
-    sendWorkbench(payload);
-    return true;
+  // 语音只产悬浮球草稿：填进顶部悬浮球输入框供用户修改后回车，不弹工作台、不自动执行。
+  function deliverVoiceDraft(text, error) {
+    return Boolean(overlay && overlay.deliverDraft(text, error));
   }
   async function onCompanionIntent(intent) {
     if (!['voice','desktop','stop'].includes(intent)) return;
@@ -126,22 +121,11 @@ function createWorkbench(root, icon, deps = {}) {
     } catch { return null; }
   }
   function pilotConfig() { return readPilotJson() || readAppAiConfig(); }
-  // 给本地中文预览用：纯文字问模型（不带截图），45 秒超时、禁跳转；未配置模型返回 null 由 planner 回退本地规则。
-  async function defaultCompleteModel({ system, prompt }) {
-    if (!pilotModule?.createProvider) return null;
-    const provider = pilotModule.createProvider(pilotConfig(), (url, init) => fetch(url, {
-      ...init, signal: AbortSignal.timeout(45_000), redirect: 'error',
-    }));
-    if (!provider) return null;
-    return provider.complete({ system, prompt });
-  }
-  const makeDesktop = Object.hasOwn(deps, 'createDesktop') ? deps.createDesktop : desktopModule?.createDesktop;
-  const desktop = Object.hasOwn(deps, 'desktop') ? deps.desktop : (makeDesktop ? makeDesktop({
+  const desktop = Object.hasOwn(deps, 'desktop') ? deps.desktop : (desktopModule?.createDesktop ? desktopModule.createDesktop({
     dir: embeddedRuntime,
     confirm: confirmDesktop,
     active: () => Boolean(!closing && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
     emit: pipeState,
-    completeModel: Object.hasOwn(deps, 'completeModel') ? deps.completeModel : defaultCompleteModel,
   }) : null);
   let voice = null;
   try {
@@ -389,12 +373,9 @@ function createWorkbench(root, icon, deps = {}) {
     win.once('closed', () => {
       embedded.clear();
       win = null; selected = null;
-      // 工作台关闭时立刻中断桌面执行与语音采集，避免后台自动执行。
-      Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
-      Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});
-      Promise.resolve(pilot?.handle?.({ op: 'stop' })).catch(() => {});
+      // 工作台关闭只停执行与采集，顶部悬浮球常驻保留。
+      stopAll();
       Promise.resolve(freefall.stop()).catch(()=>{});
-      cleanupSwarm();
     });
     win.loadURL(page).catch(error => dialog.showErrorBox('本地智能体加载失败',error.message));
   }
@@ -543,7 +524,12 @@ function createWorkbench(root, icon, deps = {}) {
       throw error;
     }
   }
-  return { show, setContext, readDelivery:team.readDelivery, async dispose() {
+  function openOverlay() {
+    if (closing || swarmCleaned || !overlay) return false;
+    overlay.focusInput();
+    return true;
+  }
+  return { show, setContext, openOverlay, readDelivery:team.readDelivery, async dispose() {
     closing = true;
     await Promise.resolve(desktop?.handle?.({ op: 'stop' })).catch(() => {});
     await Promise.resolve(voice?.handle?.({ op: 'cancel' })).catch(() => {});

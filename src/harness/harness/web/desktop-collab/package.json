@@ -31,7 +31,6 @@
       "!agents/*.smoke.cjs",
       "!agents/pilot-e2e.cjs",
       "agents/index.html",
-      "agents/control.js",
       "agents/overlay.html",
       "agents/overlay.js",
       "agents/overlay.css",

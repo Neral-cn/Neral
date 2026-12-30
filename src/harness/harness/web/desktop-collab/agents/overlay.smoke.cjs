@@ -66,7 +66,7 @@ const entry = archive ? path.join(path.resolve(archive), 'agents', 'window.cjs')
     micTitle: document.getElementById('mic')?.title || '',
   })`);
   record(ui.ball && ui.panelHidden && ui.mic ? 'PASS' : 'FAIL', 'overlay-collapsed', JSON.stringify(ui));
-  record(ui.micTitle.includes('预览') ? 'PASS' : 'FAIL',
+  record(ui.micTitle.includes('草稿') ? 'PASS' : 'FAIL',
     'overlay-mic-draft-hint', ui.micTitle);
 
   await js("document.getElementById('ball').click()");
