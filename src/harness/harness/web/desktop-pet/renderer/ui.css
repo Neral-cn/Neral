@@ -518,3 +518,12 @@ button {
 /* 动作行：八个动作按钮压成单行（480 宽窗口）。 */
 .pet-bar-row { gap: 5px; }
 .pet-bar-row .pet-action { padding: 0 7px; }
+.pet-bar-row .pet-season {
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.pet-bar-row .pet-season[aria-pressed="true"] {
+  border-color: var(--pet-ink);
+  background: var(--pet-ink);
+  color: var(--pet-solid-text);
+}

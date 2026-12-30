@@ -42,6 +42,11 @@ const EMOTE_LABELS = Object.freeze({
   hold: '举牌',
 });
 
+const SEASON_LABELS = Object.freeze({
+  plane: '放飞便签',
+  rest: '下班了',
+});
+
 export function createUi({ pet, close, onIntent } = {}) {
   if (!pet) throw new Error('pet required');
 
@@ -56,6 +61,7 @@ export function createUi({ pet, close, onIntent } = {}) {
   const stateButtons = [...document.querySelectorAll('.pet-state')];
   const modeButtons = [...document.querySelectorAll('.pet-mode [data-mode]')];
   const actionButtons = [...document.querySelectorAll('[data-emote]')];
+  const seasonButtons = [...document.querySelectorAll('button[data-season]')];
   const sectors = [...menu.querySelectorAll('.pet-sector')];
 
   // 「入口」行动态补进 #pet-bar：index.html 与美术图集都不用改。
@@ -143,6 +149,20 @@ export function createUi({ pet, close, onIntent } = {}) {
     showToast(`演示：${EMOTE_LABELS[name] || name}`);
   }
 
+  function playSeason(name) {
+    if (!name) return;
+    if (typeof pet.setSeason === 'function') {
+      try {
+        pet.setSeason(name);
+        render(pet.snapshot());
+      } catch {
+        showToast(`动作待接入：${SEASON_LABELS[name] || name}`);
+      }
+      return;
+    }
+    showToast(`演示：${SEASON_LABELS[name] || name}`);
+  }
+
   function setIgnore(next) {
     if (ignored === next) return;
     ignored = next;
@@ -217,6 +237,10 @@ export function createUi({ pet, close, onIntent } = {}) {
     stage.dataset.mode = snapshot.mode;
     stage.dataset.state = snapshot.state;
     stage.dataset.menu = snapshot.menu;
+    const activeSeason = typeof pet.season === 'string'
+      ? pet.season
+      : (Object.hasOwn(SEASON_LABELS, snapshot.animation) ? snapshot.animation : null);
+    stage.dataset.seasonActive = activeSeason || '';
     menu.dataset.open = snapshot.menu === 'open' ? 'true' : 'false';
     menu.inert = snapshot.menu !== 'open';
     menuToggle.setAttribute('aria-pressed', String(snapshot.menu === 'open'));
@@ -228,6 +252,9 @@ export function createUi({ pet, close, onIntent } = {}) {
     }
     for (const button of actionButtons) {
       button.setAttribute('aria-pressed', String(snapshot.emote === button.dataset.emote));
+    }
+    for (const button of seasonButtons) {
+      button.setAttribute('aria-pressed', String(activeSeason === button.dataset.season));
     }
     renderBadges(snapshot.mode);
     syncIgnore();
@@ -323,6 +350,10 @@ export function createUi({ pet, close, onIntent } = {}) {
 
   for (const button of actionButtons) {
     button.addEventListener('click', () => playEmote(button.dataset.emote));
+  }
+
+  for (const button of seasonButtons) {
+    button.addEventListener('click', () => playSeason(button.dataset.season));
   }
 
   menuToggle.addEventListener('click', () => {
