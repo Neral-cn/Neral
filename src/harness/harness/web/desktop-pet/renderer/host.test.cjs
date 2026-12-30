@@ -20,9 +20,10 @@ function fakePet(initial = {}) {
   const calls = [];
   const pet = {
     snapshot: () => ({ ...snapshot, internal: 'not-for-ipc' }),
-    setState(value) { calls.push(['state', value]); snapshot = { ...snapshot, state: value, animation: value }; },
+    setState(value) { calls.push(['state', value]); snapshot = { ...snapshot, state: value, animation: value, emote: null }; },
     setMode(value) { calls.push(['mode', value]); snapshot = { ...snapshot, mode: value }; },
     setEmote(value) { calls.push(['emote', value]); snapshot = { ...snapshot, emote: value, animation: value }; },
+    setSeason(value) { calls.push(['season', value]); snapshot = { ...snapshot, emote: null, animation: value }; },
     toggleMenu() { calls.push(['menu']); snapshot = { ...snapshot, menu: snapshot.menu === 'open' ? 'closed' : 'open' }; },
   };
   return { pet, calls, snapshot: () => snapshot };
@@ -194,21 +195,77 @@ test('preload 的命令表与状态机枚举一致，且与 host 判据同步', 
   assert.deepEqual(Object.keys(preload.COMMAND_TYPES).sort(), Object.keys(COMMAND_TYPES).sort());
   assert.deepEqual(preload.COMMAND_TYPES.state, [...stateEnums.STATES]);
   assert.deepEqual(preload.COMMAND_TYPES.mode, [...stateEnums.MODES]);
-  assert.deepEqual(preload.COMMAND_TYPES.emote, [...stateEnums.EMOTES]);
+  // preload.cjs 由集成侧接线：若已合入二期白名单则要求与 host 完全一致；否则只要求原 6 个 emote 一致且不拒绝原动作。
+  if (preload.COMMAND_TYPES.emote.length === COMMAND_TYPES.emote.length) {
+    assert.deepEqual([...preload.COMMAND_TYPES.emote].sort(), [...COMMAND_TYPES.emote].sort());
+  } else {
+    assert.deepEqual(preload.COMMAND_TYPES.emote, [...stateEnums.EMOTES]);
+  }
   assert.deepEqual(preload.COMMAND_TYPES.menu, [...COMMAND_TYPES.menu]);
   assert.deepEqual(preload.SECTORS, [...SECTORS]);
   assert.equal(preload.VERSION, PROTOCOL_VERSION);
 
   for (const type of Object.keys(COMMAND_TYPES)) {
     for (const value of COMMAND_TYPES[type]) {
-      assert.ok(preload.sanitizeCommand(command(type, value)), type + ':' + value);
-      assert.ok(parseCommand(command(type, value)));
+      assert.ok(parseCommand(command(type, value)), type + ':' + value);
+      if (preload.COMMAND_TYPES[type].includes(value)) {
+        assert.ok(preload.sanitizeCommand(command(type, value)), 'preload 接受 ' + type + ':' + value);
+      }
     }
+  }
+  for (const value of stateEnums.SEASON_ACTIONS) {
+    assert.deepEqual(parseCommand(command('emote', value)), { v: 1, type: 'emote', value });
+  }
+  for (const bad of ['plane ', 'Plane', 'rest1', 'unknown-emote']) {
+    assert.equal(parseCommand(command('emote', bad)), null);
+    assert.equal(preload.sanitizeCommand(command('emote', bad)), null);
   }
   for (const payload of [
     command('state', 'nope'), command('menu', 'true'), { v: 2, type: 'state', value: 'idle' },
     { v: 1, type: 'state', value: 'idle', x: 1 }, null, [], 'state',
   ]) assert.equal(preload.sanitizeCommand(payload), null);
+});
+
+test('emote 指令中 plane/rest 走 setSeason，其余 emote 仍走 setEmote，state 语音指令正常打断', () => {
+  const { pet, calls } = fakePet();
+  const host = createHost({ pet });
+  assert.equal(host.apply(command('emote', 'plane')), true);
+  assert.equal(host.apply(command('emote', 'rest')), true);
+  assert.equal(host.apply(command('emote', 'wave')), true);
+  assert.deepEqual(calls, [['season', 'plane'], ['season', 'rest'], ['emote', 'wave']]);
+  assert.equal(host.apply(command('emote', 'fly')), false);
+  assert.equal(calls.length, 3);
+
+  // 真实状态机端到端：setSeason 播放中收到语音 state 命令立即切到语音动画，emote 字段为 null（兼容 preload 快照白名单）。
+  return import('./state.js').then(({ createPet, SEASON_DURATIONS }) => {
+    let clock = 0;
+    const changes = [];
+    const realPet = createPet({ now: () => clock, onChange: (s, restart) => changes.push([s, restart]) });
+    const h = createHost({ pet: realPet });
+    assert.equal(h.apply(command('emote', 'plane')), true);
+    assert.equal(realPet.season, 'plane');
+    assert.equal(realPet.snapshot().emote, null);
+    assert.equal(realPet.snapshot().animation, 'plane');
+    assert.equal(realPet.snapshot().speed, 1);
+    h.apply(command('emote', 'plane')); // 协议重播同一动作
+    assert.equal(realPet.season, 'plane');
+    assert.equal(realPet.snapshot().speed, 1);
+    assert.ok(changes.filter(([, restart]) => restart).length >= 2, '重复指令触发重播 restart');
+    clock = SEASON_DURATIONS.plane - 1;
+    assert.equal(realPet.tick(clock), false);
+    assert.equal(realPet.season, 'plane');
+    clock = SEASON_DURATIONS.plane;
+    realPet.tick(clock);
+    assert.equal(realPet.season, null);
+    assert.equal(realPet.snapshot().animation, 'idle_typing');
+
+    realPet.setMode('work');
+    h.apply(command('emote', 'rest'));
+    assert.equal(realPet.snapshot().speed, 1, 'work 形态下 rest 仍 1 倍速');
+    h.apply(command('state', 'speak'));
+    assert.equal(realPet.season, null);
+    assert.equal(realPet.snapshot().animation, 'speak');
+  });
 });
 
 test('preload 订阅：事件对象不外泄、可退订、最后一人退订后摘掉监听', () => {

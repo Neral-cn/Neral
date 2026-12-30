@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "basePath": "assets/pet/season2/",
+  "scale": 0.22,
+  "baselineY": 90,
+  "animations": {
+    "plane": {
+      "label": "放飞便签",
+      "loop": false,
+      "duration": 2480,
+      "anchor": {
+        "x": 194,
+        "y": 393
+      },
+      "frames": [
+        {
+          "name": "plane01",
+          "file": "plane01.png",
+          "ms": 320,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane02",
+          "file": "plane02.png",
+          "ms": 280,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane03",
+          "file": "plane03.png",
+          "ms": 160,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane04",
+          "file": "plane04.png",
+          "ms": 80,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane05",
+          "file": "plane05.png",
+          "ms": 80,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane06",
+          "file": "plane06.png",
+          "ms": 120,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane07",
+          "file": "plane07.png",
+          "ms": 400,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane08",
+          "file": "plane08.png",
+          "ms": 320,
+          "w": 418,
+          "h": 418
+        },
+        {
+          "name": "plane09",
+          "file": "plane09.png",
+          "ms": 720,
+          "w": 418,
+          "h": 418
+        }
+      ]
+    },
+    "rest": {
+      "label": "下班了",
+      "loop": false,
+      "duration": 2800,
+      "anchor": {
+        "x": 194,
+        "y": 406
+      },
+      "frames": [
+        {
+          "name": "rest01",
+          "file": "rest01.png",
+          "ms": 360,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest02",
+          "file": "rest02.png",
+          "ms": 160,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest03",
+          "file": "rest03.png",
+          "ms": 120,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest04",
+          "file": "rest04.png",
+          "ms": 240,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest05",
+          "file": "rest05.png",
+          "ms": 320,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest06",
+          "file": "rest06.png",
+          "ms": 120,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest07",
+          "file": "rest07.png",
+          "ms": 560,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest08",
+          "file": "rest08.png",
+          "ms": 200,
+          "w": 400,
+          "h": 421
+        },
+        {
+          "name": "rest09",
+          "file": "rest09.png",
+          "ms": 720,
+          "w": 400,
+          "h": 421
+        }
+      ]
+    }
+  }
+}

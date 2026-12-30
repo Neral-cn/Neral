@@ -20,6 +20,14 @@ export const EMOTE_DURATIONS = {
 };
 export const EMOTES = Object.keys(EMOTE_DURATIONS);
 
+// 第二期一次性动作（ID 固定 plane/rest）。时长以 GIF 为准：末尾第 9 帧合并 680+40=720ms，
+// plane 共 2480ms、rest 共 2800ms。独立于 EMOTES，避免改动协议 v1 的 preload 白名单。
+export const SEASON_DURATIONS = Object.freeze({
+  plane: 2480,
+  rest: 2800,
+});
+export const SEASON_ACTIONS = Object.freeze(Object.keys(SEASON_DURATIONS));
+
 const DONE_HOLD_MS = 1600;
 const IDLE_ROTATE_MS = 12000;
 const SPEED = { daily: 1, work: 1.4 };
@@ -42,20 +50,27 @@ function assertEmote(emote) {
   if (!EMOTES.includes(emote)) throw new TypeError('unknown emote: ' + emote);
 }
 
+function assertSeason(name) {
+  if (!SEASON_ACTIONS.includes(name)) throw new TypeError('unknown season action: ' + name);
+}
+
 export function createPet({ onChange, random = Math.random, now = Date.now } = {}) {
   let mode = 'daily';
   let state = 'idle';
   let menu = 'closed';
   let idlePose = 'typing';
   let emote = null;
+  let season = null;
 
   // 计时基准：都用绝对时间戳，便于 tick 传任意时刻而无需累加。
   let idleSince = now();
   let doneAt = null;
   let emoteAt = null;
+  let seasonAt = null;
 
   function animation() {
-    // emote 优先：动作期间盖过状态动画，但不动 state 本身。
+    // 二期动作与原 emote 互斥；二者都优先于状态动画，播完或中断后回到当前 state。
+    if (season) return season;
     if (emote) return emote;
     if (state === 'idle') return ANIMATION_OF_IDLE[idlePose];
     return state;
@@ -68,7 +83,7 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
   // 动作与完成态固定 1 倍速：它们的时长是按毫秒写死的契约值，
   // 若跟随 work 形态加速，画面会早于计时播完并僵在末帧。仅常规形态随 mode 变。
   function speedOf() {
-    if (emote || state === 'done') return 1;
+    if (emote || season || state === 'done') return 1;
     return SPEED[mode];
   }
 
@@ -88,9 +103,11 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
     assertState(next);
     state = next;
     const t = now();
-    // 切状态即中断正在播放的 emote：状态优先于动作，避免动作盖住新状态的姿势。
+    // 切状态即中断正在播放的 emote 与二期动作：语音等状态优先于动作，避免动作盖住新状态姿势。
     emote = null;
     emoteAt = null;
+    season = null;
+    seasonAt = null;
     if (next === 'done') {
       doneAt = t;
     } else {
@@ -111,7 +128,24 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
     assertEmote(name);
     emote = name;
     emoteAt = now();
+    season = null;
+    seasonAt = null;
     // restart=true：即使动画名没变，也强制渲染层 setAnimation 从第一帧重播。
+    return notify(true);
+  }
+
+  // 触发二期一次性动作（plane/rest）。重播从头开始并重新计时；播完 tick 自动回落到当前 state。
+  function setSeason(name) {
+    if (name === null) {
+      season = null;
+      seasonAt = null;
+      return notify();
+    }
+    assertSeason(name);
+    season = name;
+    seasonAt = now();
+    emote = null;
+    emoteAt = null;
     return notify(true);
   }
 
@@ -131,6 +165,12 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
       changed = true;
     }
 
+    if (season !== null && seasonAt !== null && at - seasonAt >= SEASON_DURATIONS[season]) {
+      season = null;
+      seasonAt = null;
+      changed = true;
+    }
+
     if (state === 'done' && doneAt !== null && at - doneAt >= DONE_HOLD_MS) {
       state = 'idle';
       doneAt = null;
@@ -138,8 +178,8 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
       changed = true;
     }
 
-    // 只有仍在 idle 且没有 emote 时才轮换；动作播放期间不推进姿势。
-    if (!emote && state === 'idle' && at - idleSince >= IDLE_ROTATE_MS) {
+    // 只有仍在 idle 且没有 emote/二期动作时才轮换；动作播放期间不推进姿势。
+    if (!emote && !season && state === 'idle' && at - idleSince >= IDLE_ROTATE_MS) {
       const steps = Math.floor((at - idleSince) / IDLE_ROTATE_MS);
       const index = IDLE_POSES.indexOf(idlePose);
       idlePose = IDLE_POSES[(index + steps) % IDLE_POSES.length];
@@ -199,6 +239,9 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
     get emote() {
       return emote;
     },
+    get season() {
+      return season;
+    },
     // 供渲染层判断 done 播放进度；不进入 snapshot 契约。
     get idlePose() {
       return idlePose;
@@ -206,6 +249,7 @@ export function createPet({ onChange, random = Math.random, now = Date.now } = {
     setMode,
     setState,
     setEmote,
+    setSeason,
     toggleMenu,
     handleKey,
     tick,

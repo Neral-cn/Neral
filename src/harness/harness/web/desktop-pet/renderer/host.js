@@ -1,15 +1,15 @@
 // 主程序 ↔ 桌宠渲染层的命令桥。
 // 纯模块：不读 DOM、不引用 Electron，便于在 node --test 下用假 pet 与假桥测试。
 // 协议版本 1：主程序发 { v: 1, type, value }，渲染层回 { v: 1, type, value }。
-import { EMOTES, MODES, STATES } from './state.js';
+import { EMOTES, MODES, STATES, SEASON_ACTIONS } from './state.js';
 
 export const PROTOCOL_VERSION = 1;
 
-// 唯一合法取值。state/mode/emote 直接沿用状态机导出的枚举，菜单按主程序约定用 open/closed。
+// 唯一合法取值。state/mode/emote 直接沿用状态机导出的枚举，emote 额外接受二期动作 ID（走 setSeason）。
 export const COMMAND_TYPES = Object.freeze({
   state: Object.freeze([...STATES]),
   mode: Object.freeze([...MODES]),
-  emote: Object.freeze([...EMOTES]),
+  emote: Object.freeze([...EMOTES, ...SEASON_ACTIONS]),
   menu: Object.freeze(['open', 'closed']),
 });
 
@@ -119,6 +119,8 @@ export function createHost({ pet, subscribe, send } = {}) {
         pet.setState?.(command.value);
       } else if (command.type === 'mode') {
         pet.setMode?.(command.value);
+      } else if (SEASON_ACTIONS.includes(command.value)) {
+        pet.setSeason?.(command.value);
       } else {
         pet.setEmote?.(command.value);
       }

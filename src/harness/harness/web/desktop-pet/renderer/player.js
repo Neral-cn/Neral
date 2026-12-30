@@ -29,7 +29,7 @@ function widthFor(atlas) {
   return Math.round(width);
 }
 
-export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, dpr } = {}) {
+export function createPlayer({ canvas, atlas, season = null, onFrame = () => {}, image = null, dpr } = {}) {
   if (!canvas || typeof canvas.getContext !== 'function') throw new Error('canvas required');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('2d context unavailable');
@@ -40,6 +40,10 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
   const artHeight = positive(Number(atlas.meta?.artHeight)) ? Number(atlas.meta.artHeight) : 96;
   const artWidth = positive(Number(atlas.meta?.artWidth)) ? Number(atlas.meta.artWidth) : widthFor(atlas);
   const anchorY = Number.isFinite(Number(atlas.meta?.anchorY)) ? Number(atlas.meta.anchorY) : DEFAULT_ANCHOR_Y;
+  const seasonAnimations = season?.animations && typeof season.animations === 'object' ? season.animations : {};
+  const seasonSprites = season?.sprites && typeof season.sprites === 'object' ? season.sprites : {};
+  const seasonAnchorY = Number.isFinite(Number(season?.anchorY)) ? Number(season.anchorY) : artHeight - 6;
+  const seasonDefaultScale = positive(Number(season?.scale)) ? Number(season.scale) : 1;
   const ratio = positive(Number(dpr ?? globalThis.devicePixelRatio)) ? Number(dpr ?? globalThis.devicePixelRatio) : 1;
   const deviceScale = Math.max(2, Math.round(2 * ratio));
 
@@ -55,6 +59,9 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
   let handle = 0;
   let spriteImage = image;
   let painted = null;
+  let paintedImage = null;
+  let paintedKind = null;
+  let isSeason = false;
 
   canvas.width = artWidth * deviceScale;
   canvas.height = artHeight * deviceScale;
@@ -65,13 +72,29 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
 
   function resolve(name) {
     const found = atlas.animations[name];
-    if (!found) throw new Error(`unknown animation: ${name}`);
-    if (!positive(Number(found.fps))) throw new Error(`invalid fps: ${name}`);
-    if (!Array.isArray(found.frames) || found.frames.length === 0) throw new Error(`no frames: ${name}`);
-    for (const frame of found.frames) {
-      if (!atlas.sprites[frame]) throw new Error(`missing sprite: ${frame}`);
+    if (found) {
+      if (!positive(Number(found.fps))) throw new Error(`invalid fps: ${name}`);
+      if (!Array.isArray(found.frames) || found.frames.length === 0) throw new Error(`no frames: ${name}`);
+      for (const frame of found.frames) {
+        if (!atlas.sprites[frame]) throw new Error(`missing sprite: ${frame}`);
+      }
+      return { spec: found, kind: 'atlas' };
     }
-    return found;
+    const extra = seasonAnimations[name];
+    if (extra) {
+      if (!Array.isArray(extra.frames) || extra.frames.length === 0) throw new Error(`no frames: ${name}`);
+      if (!Array.isArray(extra.durations) || extra.durations.length !== extra.frames.length) {
+        throw new Error(`invalid durations: ${name}`);
+      }
+      for (const ms of extra.durations) {
+        if (!positive(Number(ms))) throw new Error(`invalid frame duration: ${name}`);
+      }
+      for (const frame of extra.frames) {
+        if (!seasonSprites[frame]) throw new Error(`missing sprite: ${frame}`);
+      }
+      return { spec: extra, kind: 'season' };
+    }
+    throw new Error(`unknown animation: ${name}`);
   }
 
   function emit(done) {
@@ -79,8 +102,45 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
   }
 
   function paint() {
-    if (!ctx || (spriteImage && painted === frames[index])) return;
-    painted = frames[index];
+    const key = frames[index];
+    if (isSeason) {
+      const entry = seasonSprites[key];
+      if (!entry) return;
+      const source = entry.image || null;
+      if (painted === key && paintedKind === 'season' && paintedImage === source) return;
+      painted = key;
+      paintedKind = 'season';
+      paintedImage = source;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!source) return;
+      const w = positive(Number(entry.w)) ? Number(entry.w) : (source.naturalWidth || source.width || 0);
+      const h = positive(Number(entry.h)) ? Number(entry.h) : (source.naturalHeight || source.height || 0);
+      if (!positive(w) || !positive(h)) return;
+      const scale = positive(Number(entry.scale)) ? Number(entry.scale) : seasonDefaultScale;
+      const sx = Number(entry.x) || 0;
+      const sy = Number(entry.y) || 0;
+      const ax = Number(entry.ax) || 0;
+      const ay = Number(entry.ay) || 0;
+      const ox = Number(entry.ox) || 0;
+      const oy = Number(entry.oy) || 0;
+      const x = artWidth / 2 - ax * scale + ox;
+      const y = seasonAnchorY - ay * scale + oy;
+      // 二期原画为 400+px 整帧缩放到角色画布，开启高质量平滑避免缩细描边；整帧不裁剪。
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(
+        source,
+        sx, sy, w, h,
+        Math.round(x * deviceScale), Math.round(y * deviceScale),
+        Math.round(w * scale * deviceScale), Math.round(h * scale * deviceScale),
+      );
+      return;
+    }
+
+    if (painted === key && paintedKind === 'atlas' && paintedImage === spriteImage) return;
+    painted = key;
+    paintedKind = 'atlas';
+    paintedImage = spriteImage;
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!spriteImage) return;
@@ -104,13 +164,39 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
     if (!animation) return;
     if (lastNow == null) {
       lastNow = now;
-      emit(false);
+      emit(finished);
       paint();
       return;
     }
     const delta = Math.max(0, now - lastNow);
     lastNow = now;
-    if (!finished && delta > 0) {
+    if (!finished && delta > 0 && isSeason) {
+      // speed 只作用一次：与图集分支一致，只缩放经过时间 frameElapsed，duration 保持原始 ms。
+      frameElapsed += delta * speed;
+      while (!finished) {
+        const frameMs = Number(animation.durations[index]);
+        if (!(frameElapsed >= frameMs)) break;
+        frameElapsed -= frameMs;
+        if (index + 1 < frames.length) {
+          index += 1;
+          const last = !animation.loop && index === frames.length - 1;
+          if (last) {
+            finished = true;
+            frameElapsed = 0;
+          }
+          emit(last);
+        } else if (animation.loop) {
+          index = 0;
+          emit(false);
+        } else {
+          finished = true;
+          frameElapsed = 0;
+          emit(true);
+          break;
+        }
+        if (finished) break;
+      }
+    } else if (!finished && delta > 0) {
       const frameMs = 1000 / animation.fps;
       frameElapsed += delta * speed;
       if (animation.loop && frameElapsed > frameMs * frames.length * 2) frameElapsed %= frameMs * frames.length;
@@ -144,15 +230,20 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
 
   return {
     setAnimation(name) {
-      const next = resolve(name);
+      const resolved = resolve(name);
       animationName = name;
-      animation = next;
-      frames = next.frames;
+      animation = resolved.spec;
+      isSeason = resolved.kind === 'season';
+      frames = animation.frames;
       index = 0;
       frameElapsed = 0;
       finished = false;
       lastNow = null;
+      painted = null;
+      paintedImage = null;
+      paintedKind = null;
       if (running) draw(nowDefault());
+      else paint();
     },
     setSpeed(multiplier) {
       if (!positive(Number(multiplier))) throw new Error('invalid speed');
@@ -160,6 +251,7 @@ export function createPlayer({ canvas, atlas, onFrame = () => {}, image = null, 
     },
     setImage(next) {
       painted = null;
+      paintedImage = null;
       spriteImage = next || null;
       if (animation) paint();
     },

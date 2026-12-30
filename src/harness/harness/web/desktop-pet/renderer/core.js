@@ -2,13 +2,57 @@
 // 动画名与状态机接口由设计稿冻结；这里只做接线和少量兜底。
 
 import atlas from '../assets/pet/atlas.json';
+import seasonManifest from '../assets/pet/season2/manifest.json';
 import { createHost } from './host.js';
 import { createPlayer } from './player.js';
 import { createPet } from './state.js';
 import { createUi } from './ui.js';
 
 const canvas = document.getElementById('pet');
-const player = createPlayer({ canvas, atlas });
+
+// 二期动作使用独立整帧 PNG（assets/pet/season2/），不改动旧图集。
+const season = {
+  anchorY: Number(seasonManifest.baselineY),
+  scale: Number(seasonManifest.scale),
+  animations: {},
+  sprites: {},
+};
+const seasonImages = [];
+for (const [id, item] of Object.entries(seasonManifest.animations || {})) {
+  const frames = Array.isArray(item.frames) ? item.frames : [];
+  season.animations[id] = {
+    loop: Boolean(item.loop),
+    durations: frames.map((frame) => Number(frame.ms)),
+    frames: frames.map((frame) => frame.name),
+  };
+  for (const frame of frames) {
+    const entry = {
+      image: null,
+      x: 0,
+      y: 0,
+      w: Number(frame.w),
+      h: Number(frame.h),
+      ax: Number(item.anchor?.x),
+      ay: Number(item.anchor?.y),
+      scale: Number(seasonManifest.scale),
+    };
+    season.sprites[frame.name] = entry;
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      entry.w = img.naturalWidth || entry.w;
+      entry.h = img.naturalHeight || entry.h;
+      entry.image = img;
+    };
+    img.onerror = () => {
+      console.error('[pet] 二期帧加载失败:', frame.file);
+    };
+    img.src = (seasonManifest.basePath || 'assets/pet/season2/') + frame.file;
+    seasonImages.push(img);
+  }
+}
+
+const player = createPlayer({ canvas, atlas, season });
 // 光环与细环按角色高度取比例；125% 缩放下角色约 230px，这里同步给 CSS。
 document.documentElement.style.setProperty('--pet-h', canvas.style.height || '192px');
 
@@ -30,7 +74,7 @@ function apply(snapshot, restart = false) {
   if (!snapshot) return;
   const animation = animationFor(snapshot);
   if (animation && (restart || animation !== lastAnimation)) {
-    if (!atlas.animations[animation]) {
+    if (!atlas.animations[animation] && !season.animations[animation]) {
       if (failedAnimation !== animation) {
         failedAnimation = animation;
         console.warn('[pet] 动画待图集:', animation);
