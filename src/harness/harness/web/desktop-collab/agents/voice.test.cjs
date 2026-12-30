@@ -112,6 +112,33 @@ test('handle(req) 是 voice(req) 的约定别名', async () => {
   api.dispose();
 });
 
+test('文法模式：默认 hybrid，可显式切 commands / dictation（mic:false 下不碰麦）', async () => {
+  buildFixture();
+  const api = createVoice({ dir: NATIVE });
+  assert.equal((await api.voice({ op: 'status' })).grammar, 'hybrid', '默认必须是 hybrid');
+
+  const startDictation = await api.voice({ op: 'start', mic: false, grammar: 'dictation' });
+  assert.equal(startDictation.ok, true);
+  const dictStatus = await api.voice({ op: 'status' });
+  assert.equal(dictStatus.grammar, 'dictation');
+  assert.notEqual(dictStatus.input, 'mic');
+  await api.voice({ op: 'cancel' });
+
+  const startCommands = await api.voice({ op: 'start', mic: false, grammar: 'commands' });
+  assert.equal(startCommands.ok, true);
+  const cmdStatus = await api.voice({ op: 'status' });
+  assert.equal(cmdStatus.grammar, 'commands');
+  assert.notEqual(cmdStatus.input, 'mic');
+  await api.voice({ op: 'cancel' });
+
+  // 未知值退化为默认 hybrid（不会留空或报错）。
+  const startHybrid = await api.voice({ op: 'start', mic: false, grammar: 'bogus' });
+  assert.equal(startHybrid.ok, true);
+  assert.equal((await api.voice({ op: 'status' })).grammar, 'hybrid');
+  await api.voice({ op: 'cancel' });
+  api.dispose();
+});
+
 test('dispose 后调用拒绝；子进程随 EOF 退出', async () => {
   buildFixture();
   const api = createVoice({ dir: NATIVE });

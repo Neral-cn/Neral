@@ -3,18 +3,26 @@
 // createVoice({dir})：dir 为运行时绝对目录（含 Voice.exe）。
 // 返回 { voice(req), dispose() }，对接统一接口 window.neralAgents.voice：
 //   {op:'start'}   -> {ok:true,listening:true}   立即返回，麦克风此刻才打开
-//   {op:'finish'}  -> {ok:true,text,confidence}  用户松开后取转写
-//                    （grammar:'commands' 时额外带 action/object，供宿主预览授权）
+//   {op:'finish'}  -> {ok:true,text,confidence,source,executable,action?,object?,payload?}
+//                    默认 hybrid（自由听写 + 受限指令并行）：
+//                    - 文本永远可当听写用（source: 'dictation' | 'commands'）
+//                    - executable:true 才代表抽出了桌面动作，宿主才可「预览→授权」
+//                    - 抽不出动作时 executable:false，闲聊不会被提升成可执行指令
 //   {op:'cancel'}  -> {ok:true,stopped:true}      取消并关麦
-//   {op:'status'}  -> {ok:true,listening:bool,input:'none|mic|null|wav'}
+//   {op:'status'}  -> {ok:true,listening:bool,input:'none|mic|null|wav',grammar}
 // 失败 {ok:false,error,message}：error 是稳定机读码（兼容旧调用），
 // message 是中文可读说明（含"听到什么/置信度多少"），便于用户改字重说。
+//
+// 文法模式（start / recognizeWav 的 grammar 参数）：
+// - 不传（默认 hybrid）：听写 + 受限指令并行，两条文法竞争，最高置信者胜出；
+// - 'commands'：只留受限指令文法（严格通道，抽不出动作即拒绝）；
+// - 'dictation'：只留听写（纯听写回归路径，不带任何意图）。
 //
 // 安全边界：
 // - 只有显式 start 且未传 mic:false 才开麦；finish/cancel/超时/退出关麦。
 // - 不落盘、不联网（Voice.exe 为 System.Speech 桌面引擎，全离线）。
 // - 低置信返回错误（0.55 阈值固定，任何路径都不下调），绝不产出可执行结果；
-//   指令通道即使置信度高也只回报 action/object，执行权在宿主授权环节。
+//   即使置信度高，也只回报 action/object/payload，执行权在宿主授权环节。
 // - Voice.exe 崩溃/缺失：报错不重试拉起麦克风；dispose 保证子进程退出。
 'use strict';
 
@@ -147,13 +155,15 @@ function createVoice({ dir } = {}) {
       if (!req || typeof req !== 'object' || Array.isArray(req)) return fail('request_invalid');
       const { op } = req;
       if (typeof op !== 'string' || !OPS.has(op)) return fail('op_unknown');
-      // mic:false 禁麦模式（测试）与 grammar:'commands' 指令文法透传给子进程；
+      // mic:false 禁麦模式（测试）与 grammar 模式透传给子进程：
+      // 不传 = hybrid（听写 + 受限指令并行），'commands' = 纯指令，'dictation' = 纯听写。
       // 阈值固定在子进程内（0.55），调用方不可调低。
       return request(JSON.stringify({ op, mic: req.mic, grammar: req.grammar }));
     },
 
     // WAV 离线识别（测试路径）：不经 window.neralAgents 暴露给用户流程，
     // 供 voice.test.cjs / voice-test.cjs 用合成语音做闭环测试，不碰麦克风。
+    // 默认同样走 hybrid；显式 {grammar:'dictation'} 可复现旧纯听写行为。
     async recognizeWav(wavPath, options = {}) {
       if (typeof wavPath !== 'string' || !path.isAbsolute(wavPath)) return fail('wav_path_invalid');
       if (!fs.existsSync(wavPath)) return fail('wav_missing');
