@@ -19,10 +19,16 @@ const readline = require('node:readline');
 
 const ALLOWED_HOST = 'api.ppio.com';
 const ALLOWED_PORT = '443';
+// 本机 PPIO 的 OpenAI 兼容前缀是 /openai/v1：createProvider 只在后面追加
+// /chat/completions，所以这里必须带全，否则会打到站点根上 404。
+const PPIO_BASE = 'https://' + ALLOWED_HOST + '/openai/v1';
 const ALLOWED_MODEL = 'deepseek/deepseek-v4.1-flash-1214';
 const TIMEOUT_MS = 30_000;
 const IMAGE_EDGE = 256;
 const BLOCK_EDGE = 48;
+
+// 最近一次真实 HTTP 状态码；只有收到响应才会被写入。
+let lastHttpStatus = 0;
 
 const { createProvider } = require('./pilot.cjs');
 const { parseActionLines } = require('./pilot-prompt.cjs');
@@ -37,7 +43,8 @@ function usage() {
     '',
     '--live --app 需要环境变量 NERAL_CONFIG_MODULE 指向 server.cjs 的绝对路径，',
     '该模块需导出 readHostAiConfig({dataDir, dbFile})。',
-    '只允许 api.ppio.com:443 与模型 ' + ALLOWED_MODEL + '，30 秒超时，不重试。',
+    '端点固定 ' + PPIO_BASE + '（标准 443，禁重定向），模型 ' + ALLOWED_MODEL + '，',
+    '30 秒超时，不重试。',
   ].join('\n');
 }
 
@@ -126,7 +133,7 @@ async function readAppConfig() {
   const appData = process.env.APPDATA;
   if (!appData) throw new Error('APPDATA 不可用');
   const dataDir = path.join(appData, 'Neral Collaboration', 'data');
-  const dbFile = process.env.NERAL_CONFIG_DB || undefined;
+  const dbFile = path.join(dataDir, 'db.sqlite');
   const config = await mod.readHostAiConfig({ dataDir, dbFile });
   return config || {};
 }
@@ -142,13 +149,15 @@ function assertEndpoint(url) {
 }
 
 // 受控 fetch：再校验一次端点，禁止重定向，30 秒超时。
-function guardedFetch(url, options) {
+async function guardedFetch(url, options) {
   assertEndpoint(url);
-  return fetch(url, {
+  const response = await fetch(url, {
     ...options,
     redirect: 'error',
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
+  lastHttpStatus = response.status;
+  return response;
 }
 
 function statusFromError(error) {
@@ -158,6 +167,7 @@ function statusFromError(error) {
 }
 
 async function live({ app }) {
+  lastHttpStatus = 0;
   let apiKey = '';
   if (app) {
     const config = await readAppConfig();
@@ -172,7 +182,7 @@ async function live({ app }) {
   if (!apiKey) throw new Error('没有可用的密钥');
 
   const provider = createProvider({
-    baseUrl: 'https://' + ALLOWED_HOST,
+    baseUrl: PPIO_BASE,
     apiKey,
     model: ALLOWED_MODEL,
   }, guardedFetch);
@@ -193,12 +203,12 @@ async function live({ app }) {
     height: IMAGE_EDGE,
   });
   if (!Array.isArray(actions)) {
-    return { status: 200, hit: false };
+    return { status: lastHttpStatus, hit: false };
   }
   const click = actions.find((action) => action && action.action === 'click');
-  if (!click) return { status: 200, hit: false };
+  if (!click) return { status: lastHttpStatus, hit: false };
   const hit = click.x >= x && click.x < x + BLOCK_EDGE && click.y >= y && click.y < y + BLOCK_EDGE;
-  return { status: 200, hit };
+  return { status: lastHttpStatus, hit };
 }
 
 async function main() {
@@ -221,7 +231,8 @@ async function main() {
     process.stdout.write(`status: ${result.status}\nhit: ${result.hit ? 'yes' : 'no'}\n`);
     process.exitCode = result.hit ? 0 : 1;
   } catch (error) {
-    const status = statusFromError(error);
+    // 优先用真实 HTTP 状态；没收到响应才退回从消息里取。
+    const status = lastHttpStatus || statusFromError(error);
     if (status) {
       process.stdout.write(`status: ${status}\nhit: no\n`);
       process.exitCode = 1;
